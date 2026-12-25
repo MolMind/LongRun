@@ -1,0 +1,41 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+startup=0
+if [[ "${1:-}" == --startup ]]; then
+    startup=1
+    shift
+fi
+if [[ $# -gt 1 ]]; then
+    echo "Usage: Scripts/check-package.sh [--startup] [dmg-path]" >&2
+    exit 2
+fi
+
+version="$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)"
+image="${1:-$(pwd)/dist/LongRun-$version.dmg}"
+hdiutil verify -quiet "$image"
+mount_root="${TMPDIR:-/tmp}"
+point="$(mktemp -d "${mount_root%/}/LongRunMount.XXXXXXXX")"
+attached=0
+function unmount_longrun() {
+    if [[ "$attached" == 1 ]]; then hdiutil detach -quiet "$point"; fi
+    rmdir "$point"
+}
+trap unmount_longrun EXIT
+hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$point" -quiet "$image"
+attached=1
+
+contents="$point/LongRun.app/Contents"
+codesign --verify --strict --deep "$point/LongRun.app"
+test -x "$contents/MacOS/LongRun"
+test -x "$contents/MacOS/LongRunHost"
+test -d "$contents/Resources/LongRun_LongRun.bundle"
+cmp "$contents/Resources/ThirdPartyNotices.txt" ThirdPartyNotices.txt
+cmp "$contents/Info.plist" Resources/Info.plist
+test "$(readlink "$point/Applications")" = "/Applications"
+cmp "$point/使用说明.txt" Resources/QuickStart.zh-Hans.txt
+test ! -e "$point/LongRun Demo.app"
+echo "PASS read-only DMG layout, app signature and instructions"
+if [[ "$startup" == 1 ]]; then
+    Scripts/probe-menu.sh "$contents/MacOS/LongRun"
+fi

@@ -1,0 +1,29 @@
+services:
+  relay:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - relay-data:/data
+    expose:
+      - "8765"
+      - "8766"
+    networks: [relay]
+  caddy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    depends_on: [relay]
+    ports:
+      - "443:443"
+      - "80:80"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [relay]
+networks:
+  relay:
+volumes:
+  relay-data:
+  caddy-data:
+  caddy-config:
