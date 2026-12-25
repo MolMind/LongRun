@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="description" content="LongRun 是一款开源的原生 macOS 菜单栏工具，也提供 iPhone 配对入口。">
+  <meta property="og:title" content="LongRun · 让长任务继续运行">
+  <meta property="og:description" content="守护 Codex 长任务，等待额度恢复，在确认安全后回到原对话。">
+  <meta property="og:type" content="website">
+  <title>LongRun · 让长任务继续运行</title>
+  <link rel="icon" href="assets/longrun-mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="script.js"></script>
+</head>
+<body>
+  <div class="particle-field" aria-hidden="true"></div>
+  <header class="site-header">
+    <a class="brand" href="#top" aria-label="LongRun 首页"><span class="brand-mark"><img src="assets/longrun-mark.svg" alt=""></span><span class="brand-wordmark">LongRun</span></a>
+    <nav class="site-nav" aria-label="主导航"><a href="#preview">预览</a><a href="#platforms">平台</a><a href="https://github.com/MolMind/LongRun/blob/main/README.md">README</a></nav>
+    <div class="header-actions"><a class="language" href="en.html" lang="en">EN</a></div>
+  </header>
+
+  <main id="top">
+    <section class="hero section-shell">
+        <div class="hero-copy">
+        <p class="eyebrow"><span class="pulse-dot"></span> LongRun 0.2.45 Preview</p>
+        <h1>让长任务<span class="gradient-title">继续运行。</span></h1>
+        <p class="hero-lede">守护 Codex 长任务，等待额度恢复，在确认原对话仍然安全时回到原处。</p>
+        <div class="hero-actions"><a class="button button-large button-dark" href="https://molmind.cn/LongRun/LongRun-0.2.45.dmg" download>下载 LongRun</a><a class="button button-large button-light" href="#preview">快速开始 <span>→</span></a></div>
+        <p class="hero-meta">DMG　·　macOS 14+　·　Apple Silicon　·　SwiftUI　·　<a href="./SHA256SUMS">SHA-256</a></p>
+      </div>
+    </section>
+
+    <section id="preview" class="demo section-shell" aria-label="LongRun 动态预览">
+      <div class="demo-topline"><span class="demo-kicker">LIVE PREVIEW</span><span class="demo-caption" data-demo-caption>Mac 守护概览</span><span class="demo-signal"><i></i> 本机工作区</span></div>
+      <div class="demo-body">
+        <div class="demo-copy"><span class="demo-index">01 / 03</span><h2 data-demo-title>从菜单栏开始。</h2><p data-demo-description>一眼看见守护任务、额度环和正在等待的账号。</p><div class="demo-status"><span class="status-dot"></span><strong data-demo-status>守护中</strong><small data-demo-small>额度复查将在下一次窗口进行</small></div></div>
+        <div class="demo-stage"><div class="demo-flow" data-demo-flow><video class="demo-flow-video" autoplay muted loop playsinline preload="metadata" poster="assets/overview.png" aria-label="LongRun 守护、额度和手机连接宣传视频"><source src="assets/longrun-flow.mp4" type="video/mp4"></video><img class="demo-flow-fallback" src="assets/longrun-flow.gif" alt="LongRun 守护、额度和手机连接宣传动图"></div></div>
+      </div>
+      <div class="demo-controls"><div class="demo-tabs" role="tablist" aria-label="预览平台"><button class="demo-tab is-active" type="button" role="tab" aria-selected="true" data-demo-tab="mac">Mac</button><button class="demo-tab" type="button" role="tab" aria-selected="false" data-demo-tab="phone">iPhone</button></div><div class="demo-progress" aria-hidden="true"><span class="demo-progress-fill"></span><i></i><i></i><i></i></div><span class="demo-next">自动播放 <b>↗</b></span></div>
+    </section>
+
+    <section id="platforms" class="platforms section-shell">
+      <div class="platform-heading"><p class="eyebrow">LONGRUN EVERYWHERE</p><h2>一个工作区，<span class="gradient-title">多个入口。</span></h2><p>Mac 负责守护与写回，手机负责查看和配对。Android 与 Windows 保留同一套跨设备方向。</p></div>
+      <div class="platform-grid">
+        <article class="platform-card platform-mac"><h3>mac</h3><img src="assets/overview.png" alt="LongRun Mac 界面"></article>
+        <article class="platform-card platform-phone"><h3>iPhone</h3><p>扫描 Mac 二维码，查看设备、会话和待处理事项。</p><div class="phone-stack"><img src="assets/iphone-devices.png" alt="LongRun iPhone 设备页"><img src="assets/iphone-pools.png" alt="LongRun iPhone 资源池页"></div></article>
+        <article class="platform-card platform-next"><h3>Android</h3><p>沿用 Relay 与配对协议，后续提供移动查看入口。</p><div class="platform-doodle">∞</div></article>
+        <article class="platform-card platform-next"><h3>Windows</h3><p>连接同一套跨设备服务，提供桌面管理界面。</p><div class="platform-doodle">↗</div></article>
+      </div>
+    </section>
+
+    <section class="closing section-shell"><p class="eyebrow"><span class="pulse-dot"></span> OPEN SOURCE · LOCAL FIRST</p><h2>把等待留给 LongRun。</h2><div class="hero-actions"><a class="button button-large button-dark" href="https://molmind.cn/LongRun/LongRun-0.2.45.dmg" download>下载 LongRun</a><a class="button button-large button-light" href="https://github.com/MolMind/LongRun/blob/main/README.md">阅读 README <span>→</span></a></div></section>
+  </main>
+
+  <footer class="site-footer section-shell"><div class="footer-brand"><span class="brand-mark"><img src="assets/longrun-mark.svg" alt=""></span><span class="brand-wordmark">LongRun</span></div><div class="footer-links"><a href="https://github.com/MolMind/LongRun/blob/main/README.md">README</a><a href="../docs/project-brief.md">产品文档</a><a href="https://github.com/MolMind/LongRun">GitHub ↗</a></div><p>© 2026 MolMind · 原生 macOS · iPhone 配对入口</p></footer>
+</body>
+</html>

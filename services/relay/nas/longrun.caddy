@@ -1,0 +1,20 @@
+api.gameghostgo.com {
+	tls /etc/caddy/longrun-tls/api.gameghostgo.com.pem /etc/caddy/longrun-tls/api.gameghostgo.com.key
+	header {
+		Cache-Control "no-store"
+		X-Content-Type-Options nosniff
+	}
+	redir /LongRun /LongRun/ 308
+	handle /LongRun/v1/ws {
+		uri strip_prefix /LongRun
+		reverse_proxy longrun-relay:8765
+	}
+	@relay path /LongRun/ /LongRun/healthz /LongRun/readyz /LongRun/v1/hosts/register /LongRun/v1/invites
+	handle @relay {
+		uri strip_prefix /LongRun
+		reverse_proxy longrun-relay:8766
+	}
+	handle {
+		respond 404
+	}
+}

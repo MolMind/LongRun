@@ -1,0 +1,7 @@
+.env
+data
+tests
+nas
+docker-compose*.yml
+*.md
+__pycache__

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="1024" height="1024">
+  <title>LongRun</title>
+  <defs>
+    <linearGradient id="blue" x1="0" y1="1" x2=".8" y2="0">
+      <stop stop-color="#343CC2"/><stop offset="1" stop-color="#5079F4"/>
+    </linearGradient>
+    <linearGradient id="violet" x1="0" y1="0" x2=".25" y2="1">
+      <stop stop-color="#9679FF"/><stop offset="1" stop-color="#6246E8"/>
+    </linearGradient>
+    <mask id="crossing" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
+      <rect width="128" height="128" fill="white"/>
+      <path d="M34 21 L16 87 Q12 102 28 97 L67 83" fill="none" stroke="black" stroke-width="22" stroke-linecap="round"/>
+    </mask>
+  </defs>
+  <g fill="none" stroke-width="15.5" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M46 107 L69 22 H94 C122 22 113 62 89 62 H76 L104 104" stroke="url(#blue)" mask="url(#crossing)"/>
+    <path d="M34 21 L16 87 Q12 102 28 97 L67 83" stroke="url(#violet)"/>
+  </g>
+</svg>

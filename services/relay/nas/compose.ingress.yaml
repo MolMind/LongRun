@@ -1,0 +1,14 @@
+# NAS-only override for the shared Caddy gateway. No access to the Relay database or .env.
+services:
+  proxy:
+    volumes:
+      - /opt/IdeaLoom/LongRun/ingress:/etc/caddy/sites.d:ro
+      - /opt/GameGhost/deploy/ghost-stack/certificate/api_key:/etc/caddy/longrun-tls:ro
+    networks:
+      - default
+      - idealoom
+
+networks:
+  idealoom:
+    external: true
+    name: idealoom_default

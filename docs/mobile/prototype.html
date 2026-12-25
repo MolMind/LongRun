@@ -1,0 +1,625 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#fcfcfd" />
+  <title>LongRun · 手机端原型</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #fcfcfd;
+      --surface: #ffffff;
+      --surface-2: #f4f4f4;
+      --ink: #202328;
+      --muted: #5f646d;
+      --caption: #8b9098;
+      --line: rgba(32, 35, 40, .10);
+      --line-strong: rgba(32, 35, 40, .18);
+      --brand: #171717;
+      --brand-2: #656565;
+      --brand-wash: #f2f2f2;
+      --violet: #6f5ad0;
+      --blue: #006bc7;
+      --blue-wash: #e4f1ff;
+      --green: #2a8b67;
+      --green-wash: #e6f6ef;
+      --orange: #87510a;
+      --orange-wash: #fff0df;
+      --red: #c23434;
+      --red-wash: #fff0f1;
+      --track: #e6e6e6;
+      --shadow: 0 20px 55px rgba(38, 29, 70, .14);
+    }
+
+    * { box-sizing: border-box; }
+    html, body { min-height: 100%; }
+    body {
+      margin: 0;
+      background:
+        radial-gradient(circle at 12% 0%, rgba(147, 117, 224, .16), transparent 32rem),
+        linear-gradient(145deg, #f0eff4 0%, #fcfcfd 48%, #edeaf5 100%);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button { font: inherit; color: inherit; }
+    button, a { -webkit-tap-highlight-color: transparent; }
+    button { border: 0; cursor: pointer; }
+
+    .stage {
+      min-height: 100vh;
+      padding: 32px;
+      display: grid;
+      place-items: center;
+    }
+
+    .phone {
+      position: relative;
+      width: min(100%, 390px);
+      height: min(844px, calc(100vh - 64px));
+      min-height: 680px;
+      overflow: hidden;
+      border: 1px solid rgba(31, 26, 50, .12);
+      border-radius: 38px;
+      background: var(--paper);
+      box-shadow: var(--shadow), 0 0 0 8px rgba(255,255,255,.42);
+      isolation: isolate;
+    }
+
+    .phone::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 0;
+      opacity: .36;
+      background-image: radial-gradient(rgba(114,80,192,.22) .75px, transparent .75px);
+      background-size: 14px 14px;
+      mask-image: linear-gradient(to bottom, black, transparent 20%, transparent 70%, black);
+    }
+
+    .phone::after {
+      content: "";
+      position: absolute;
+      z-index: 0;
+      top: 120px;
+      right: -110px;
+      width: 260px;
+      height: 260px;
+      pointer-events: none;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(152, 119, 222, .18), rgba(152, 119, 222, 0) 68%);
+      filter: blur(20px);
+    }
+
+    .app {
+      position: relative;
+      z-index: 1;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      padding-top: env(safe-area-inset-top);
+    }
+
+    .topbar {
+      position: relative;
+      z-index: 6;
+      min-height: 62px;
+      padding: 14px 18px 9px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .brand { display: flex; align-items: center; gap: 7px; min-width: 0; }
+    .brand-mark {
+      width: 31px;
+      height: 25px;
+      display: grid;
+      place-items: center;
+      overflow: hidden;
+    }
+    .brand-mark img {
+      width: 31px;
+      height: 25px;
+      display: block;
+      object-fit: contain;
+    }
+    .brand-name { color: var(--ink); font-family: "Avenir Next", "Helvetica Neue", sans-serif; font-size: 18px; font-style: italic; font-weight: 650; letter-spacing: -.06em; white-space: nowrap; }
+    .top-actions { display: none; }
+    .device-switch { min-width: 0; max-width: 164px; display: inline-flex; align-items: center; gap: 6px; padding: 6px 8px; border: 1px solid rgba(32,35,40,.09); border-radius: 999px; color: var(--ink); background: rgba(255,255,255,.62); box-shadow: 0 4px 12px rgba(43,35,68,.045); font-size: 11px; font-weight: 650; }
+    .device-switch-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .device-switch-chevron { color: var(--caption); font-size: 12px; line-height: 1; }
+    .device-switch-dot { width: 6px; height: 6px; flex: 0 0 auto; border-radius: 50%; background: var(--green); }
+    .device-switch-dot.offline { background: var(--caption); }
+    .icon-button:active, .nav-item:active, .primary:active, .secondary:active, .choice:active { transform: scale(.98); }
+
+    .content {
+      flex: 1;
+      overflow: auto;
+      overscroll-behavior: contain;
+      padding: 16px 16px 96px;
+      scrollbar-width: none;
+    }
+    .content::-webkit-scrollbar { display: none; }
+
+    .screen-title { margin: 7px 2px 15px; }
+    .screen-title h1 { margin: 0; font-size: 29px; letter-spacing: -.045em; line-height: 1.12; }
+    .screen-title p { display: none; }
+
+    .section-head { margin: 22px 2px 9px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .section-head h2 { margin: 0; font-size: 13px; font-weight: 700; letter-spacing: -.01em; }
+    .section-head span { color: var(--caption); font-size: 11px; }
+
+    .summary-card {
+      padding: 14px 15px;
+      border-radius: 20px;
+      background: linear-gradient(135deg, #ffffff 0%, #f3effc 100%);
+      color: var(--ink);
+      border: 1px solid rgba(114,80,192,.16);
+      box-shadow: 0 12px 26px rgba(99, 65, 177, .12);
+    }
+    .summary-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+    .eyebrow { display: none; }
+    .summary-number { margin-top: 4px; font-size: 34px; font-weight: 720; letter-spacing: -.05em; line-height: 1; }
+    .summary-label { margin-top: 5px; color: var(--muted); font-size: 12px; }
+    .summary-icon { width: 38px; height: 38px; border-radius: 14px; display: grid; place-items: center; color: var(--brand); background: var(--brand-wash); font-size: 19px; }
+    .summary-foot { display: none; }
+
+    .card {
+      position: relative;
+      isolation: isolate;
+      overflow: hidden;
+      background: linear-gradient(135deg, rgba(255,255,255,.82), rgba(255,255,255,.53));
+      border: 1px solid rgba(255,255,255,.88);
+      border-radius: 18px;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.94), 0 9px 24px rgba(43, 35, 68, .065);
+      backdrop-filter: blur(20px) saturate(145%);
+      -webkit-backdrop-filter: blur(20px) saturate(145%);
+    }
+    .card::before {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      inset: 0;
+      pointer-events: none;
+      background: radial-gradient(circle at 12% 0%, rgba(255,255,255,.82), transparent 42%), linear-gradient(120deg, rgba(255,255,255,.24), transparent 56%);
+    }
+    .attention-card { padding: 14px; margin-bottom: 10px; }
+    .card-row { display: flex; align-items: center; gap: 11px; }
+    .status-icon { width: 36px; height: 36px; flex: 0 0 auto; border-radius: 13px; display: grid; place-items: center; font-size: 16px; font-weight: 700; }
+    .status-icon.orange { color: var(--orange); background: var(--orange-wash); }
+    .status-icon.red { color: var(--red); background: var(--red-wash); }
+    .status-icon.blue { color: var(--blue); background: var(--blue-wash); }
+    .card-main { min-width: 0; flex: 1; }
+    .card-main strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; letter-spacing: -.01em; }
+    .card-main small { display: block; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11px; }
+    .attention-card .card-main small { display: none; }
+    .task-state { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 11px; font-weight: 620; }
+    .task-state.orange { color: var(--orange); }
+    .task-state.red { color: var(--red); }
+    .task-state.blue { color: var(--blue); }
+    .task-state.green { color: var(--green); }
+    .chevron { color: var(--caption); font-size: 20px; line-height: 1; }
+    .task-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .tag { display: inline-flex; align-items: center; gap: 5px; min-height: 23px; padding: 0 8px; border-radius: 999px; font-size: 10px; font-weight: 630; white-space: nowrap; }
+    .tag.orange { color: var(--orange); background: var(--orange-wash); }
+    .tag.red { color: var(--red); background: var(--red-wash); }
+    .tag.blue { color: var(--blue); background: var(--blue-wash); }
+    .tag.green { color: var(--green); background: var(--green-wash); }
+    .tag.neutral { color: var(--muted); background: var(--surface-2); }
+    .task-question { margin-top: 11px; padding-top: 11px; border-top: 1px solid var(--line); font-size: 13px; line-height: 1.45; }
+
+    .quota-row { display: flex; align-items: center; gap: 9px; margin-top: 11px; }
+    .quota-track { position: relative; flex: 1; height: 7px; overflow: hidden; border-radius: 99px; background: var(--track); }
+    .quota-fill { position: absolute; inset: 0 auto 0 0; width: var(--quota); border-radius: inherit; background: linear-gradient(90deg, var(--quota-color), color-mix(in srgb, var(--quota-color) 72%, var(--violet))); }
+    .quota-particles { position: absolute; inset: 0; overflow: hidden; }
+    .quota-particles i { position: absolute; top: 1px; width: 5px; height: 5px; border-radius: 50%; background: rgba(255,255,255,.88); box-shadow: 0 0 7px var(--quota-color); animation: particleFlow 2.4s linear infinite; }
+    .quota-particles i:nth-child(1) { left: 18%; animation-delay: -.7s; }
+    .quota-particles i:nth-child(2) { left: 53%; width: 3px; height: 3px; top: 2px; animation-delay: -1.5s; }
+    .quota-particles i:nth-child(3) { left: 77%; width: 4px; height: 4px; animation-delay: -2s; }
+    .quota-value { min-width: 36px; color: var(--muted); font: 12px/1 ui-monospace, SFMono-Regular, Menlo, monospace; text-align: right; }
+    @keyframes particleFlow { 0% { transform: translateX(-5px); opacity: 0; } 18% { opacity: .9; } 82% { opacity: .9; } 100% { transform: translateX(20px); opacity: 0; } }
+    .quota-ring { --quota: 50%; --quota-color: var(--blue); position: relative; width: 58px; height: 58px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 50%; background: conic-gradient(from 128deg, var(--quota-color) var(--quota), var(--track) 0); box-shadow: 0 0 16px color-mix(in srgb, var(--quota-color) 20%, transparent); }
+    .quota-ring::after { content: ""; position: absolute; inset: 6px; border-radius: 50%; background: var(--surface); }
+    .quota-ring::before { content: ""; position: absolute; z-index: 2; top: 2px; left: 50%; width: 5px; height: 5px; border-radius: 50%; background: var(--quota-color); box-shadow: 0 0 8px var(--quota-color); transform-origin: 0 27px; animation: ringParticle 3.6s linear infinite; }
+    .quota-ring span { position: relative; z-index: 3; color: var(--ink); font: 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .quota-ring.small { width: 52px; height: 52px; }
+    .quota-ring.small::after { inset: 6px; }
+    .quota-ring.small::before { top: 2px; transform-origin: 0 24px; }
+    .quota-ring.small span { font-size: 10px; }
+    .quota-ring.large { width: 92px; height: 92px; }
+    .quota-ring.large::after { inset: 8px; }
+    .quota-ring.large::before { top: 3px; transform-origin: 0 41px; }
+    .quota-ring.large span { font-size: 13px; font-weight: 650; }
+    @keyframes ringParticle { to { transform: rotate(360deg); } }
+
+    .device-card { padding: 14px; margin-bottom: 10px; }
+    .device-card.offline { opacity: .79; }
+    .device-top { display: flex; align-items: flex-start; gap: 11px; }
+    .device-icon { width: 40px; height: 40px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 13px; color: var(--brand); background: var(--brand-wash); font-size: 19px; }
+    .device-icon img { width: 24px; height: 24px; object-fit: contain; }
+    .device-copy { min-width: 0; flex: 1; }
+    .device-copy strong { display: block; padding-top: 2px; font-size: 15px; letter-spacing: -.02em; }
+    .device-copy p { display: none; }
+    .device-state { display: grid; place-items: center; width: 24px; height: 24px; color: var(--green); }
+    .device-state.offline { color: var(--caption); }
+    .state-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    .device-bottom { display: flex; align-items: center; justify-content: flex-end; margin-top: 9px; color: var(--muted); font-size: 11px; }
+    .device-bottom b { color: var(--ink); font-weight: 680; }
+
+    .inline-action { color: var(--brand); background: transparent; font-size: 11px; font-weight: 680; padding: 5px 0; }
+    .add-device { width: 100%; min-height: 46px; display: flex; align-items: center; justify-content: center; gap: 8px; border: 1px dashed rgba(114, 80, 192, .34); border-radius: 16px; color: var(--brand); background: var(--brand-wash); font-size: 13px; font-weight: 680; }
+
+    .codex-header { padding: 14px; margin-bottom: 10px; }
+    .breadcrumb { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11px; margin-bottom: 14px; }
+    .breadcrumb button { color: var(--brand); background: transparent; font-weight: 650; padding: 0; }
+    .codex-title { display: flex; align-items: center; gap: 11px; }
+    .codex-logo { width: 40px; height: 40px; border-radius: 14px; display: grid; place-items: center; background: var(--surface-2); color: var(--ink); font-size: 19px; font-weight: 700; }
+    .codex-logo img { width: 25px; height: 25px; object-fit: contain; }
+    .codex-title strong { display: block; font-size: 17px; letter-spacing: -.02em; }
+    .codex-title small { display: none; }
+
+    .session-row { width: 100%; display: flex; align-items: center; gap: 11px; padding: 12px 13px; text-align: left; margin-bottom: 8px; }
+    .session-row:hover { border-color: rgba(114, 80, 192, .34); }
+    .session-status { width: 9px; height: 9px; flex: 0 0 auto; border-radius: 50%; background: var(--blue); box-shadow: 0 0 0 4px var(--blue-wash); }
+    .session-status.orange { background: var(--orange); box-shadow: 0 0 0 4px var(--orange-wash); }
+    .session-status.green { background: var(--green); box-shadow: 0 0 0 4px var(--green-wash); }
+    .session-copy { min-width: 0; flex: 1; }
+    .session-copy strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+    .session-copy small { display: none; }
+    .session-copy .quota-row { margin-top: 8px; }
+    .session-end { color: var(--caption); font-size: 20px; line-height: 1; white-space: nowrap; }
+
+    .account-card, .pool-card { width: 100%; padding: 14px; margin-bottom: 10px; text-align: left; }
+    .account-head, .pool-head { display: flex; align-items: center; gap: 10px; }
+    .account-avatar, .pool-icon { width: 38px; height: 38px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 13px; color: var(--ink); background: var(--surface-2); font-size: 16px; font-weight: 700; }
+    .account-copy, .pool-copy { min-width: 0; flex: 1; }
+    .account-copy strong, .pool-copy strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+    .account-pool, .pool-copy small { display: block; margin-top: 4px; color: var(--muted); font-size: 10px; }
+    .account-card .quota-row, .pool-card .quota-row { margin-top: 13px; }
+    .account-state { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: var(--green); }
+    .account-state.offline { background: var(--caption); }
+    .pool-toolbar { display: flex; justify-content: flex-end; margin: 0 0 12px; }
+    .pool-action { min-height: 34px; padding: 0 12px; border-radius: 999px; color: var(--ink); background: var(--surface-2); font-size: 12px; font-weight: 680; }
+    .pool-members { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .member-chip { padding: 5px 8px; border-radius: 999px; color: var(--muted); background: var(--surface-2); font-size: 10px; }
+
+    .device-picker-backdrop { position: absolute; z-index: 7; inset: 0; background: rgba(24,23,29,.08); }
+    .device-picker { position: absolute; top: 57px; right: 12px; width: min(278px, calc(100% - 24px)); padding: 8px; border: 1px solid rgba(255,255,255,.9); border-radius: 18px; background: rgba(255,255,255,.94); box-shadow: 0 16px 35px rgba(43,35,68,.16); backdrop-filter: blur(22px); }
+    .device-picker-title { padding: 5px 8px 8px; color: var(--caption); font-size: 10px; font-weight: 650; }
+    .device-option { width: 100%; display: flex; align-items: center; gap: 9px; padding: 9px 8px; border-radius: 12px; background: transparent; text-align: left; }
+    .device-option:hover, .device-option.selected { background: var(--surface-2); }
+    .device-option-icon { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 10px; background: var(--brand-wash); }
+    .device-option-icon img { width: 19px; height: 19px; object-fit: contain; }
+    .device-option-copy { min-width: 0; flex: 1; }
+    .device-option-copy strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+    .device-option-copy small { display: block; margin-top: 3px; color: var(--muted); font-size: 10px; }
+    .device-option-check { color: var(--ink); font-size: 14px; }
+
+    .backline { display: flex; align-items: center; gap: 7px; margin: 8px 2px 17px; color: var(--muted); font-size: 12px; }
+    .backline button { display: inline-flex; align-items: center; gap: 3px; color: var(--brand); background: transparent; padding: 0; font-weight: 660; }
+    .detail-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+    .detail-title { margin: 0 0 4px; font-size: 25px; line-height: 1.15; letter-spacing: -.045em; }
+    .detail-status { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
+    .detail-status .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--orange); box-shadow: 0 0 0 4px var(--orange-wash); }
+    .detail-status span { color: var(--orange); font-size: 12px; font-weight: 700; }
+
+    .decision-card, .receipt-card { padding: 16px; margin-top: 16px; }
+    .card-heading { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+    .card-heading .mini-icon { width: 25px; height: 25px; display: grid; place-items: center; border-radius: 9px; color: var(--brand); background: var(--brand-wash); font-size: 13px; }
+    .card-heading strong { font-size: 13px; }
+    .decision-card { border-color: rgba(183,107,38,.24); background: linear-gradient(180deg, #ffffff 0%, #fffaf4 100%); }
+    .decision-card .card-heading .mini-icon { color: var(--orange); background: var(--orange-wash); }
+    .question { margin: 0 0 13px; font-size: 15px; font-weight: 670; line-height: 1.45; letter-spacing: -.02em; }
+    .choice-list { display: grid; gap: 8px; }
+    .choice { width: 100%; display: flex; align-items: center; gap: 10px; min-height: 45px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 13px; background: rgba(255,255,255,.75); text-align: left; font-size: 13px; }
+    .choice.selected { border-color: var(--brand); background: var(--brand-wash); }
+    .radio { width: 18px; height: 18px; flex: 0 0 auto; display: grid; place-items: center; border: 1.5px solid #b9bac2; border-radius: 50%; }
+    .choice.selected .radio { border-color: var(--brand); }
+    .choice.selected .radio::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--brand); }
+    .choice em { margin-left: auto; color: var(--muted); font-style: normal; font-size: 10px; }
+    .primary, .secondary { width: 100%; min-height: 44px; border-radius: 13px; font-size: 13px; font-weight: 680; }
+    .primary { margin-top: 12px; color: #fff; background: var(--brand); box-shadow: 0 8px 16px rgba(114,80,192,.22); }
+    .secondary { margin-top: 8px; color: var(--brand); background: var(--brand-wash); }
+    .helper { display: none; }
+
+    .receipt-card { border-color: rgba(63,114,200,.2); background: linear-gradient(180deg, #ffffff 0%, #f6f9ff 100%); }
+    .receipt-title { margin: 0; font-size: 15px; font-weight: 700; }
+    .receipt-state { display: flex; align-items: center; gap: 9px; color: var(--blue); font-size: 13px; font-weight: 650; }
+    .receipt-state::before { content: "✓"; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 50%; color: #fff; background: var(--blue); font-size: 12px; }
+
+    .settings-card { padding: 0 15px; overflow: hidden; }
+    .setting-row { min-height: 58px; display: flex; align-items: center; gap: 11px; border-bottom: 1px solid var(--line); }
+    .setting-row:last-child { border-bottom: 0; }
+    .setting-row .mini-icon { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 9px; color: var(--brand); background: var(--brand-wash); font-size: 13px; }
+    .setting-copy { min-width: 0; flex: 1; }
+    .setting-copy strong { display: block; font-size: 13px; }
+    .setting-copy small { display: block; margin-top: 4px; color: var(--muted); font-size: 10px; }
+    .setting-value { color: var(--muted); font-size: 11px; }
+    .toggle { width: 37px; height: 22px; padding: 3px; border-radius: 999px; background: var(--brand); }
+    .toggle::after { content: ""; display: block; width: 16px; height: 16px; margin-left: 15px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.15); }
+
+    .bottom-nav { position: absolute; z-index: 3; left: 10px; right: 10px; bottom: 12px; min-height: 62px; display: grid; grid-template-columns: repeat(4,1fr); padding: 6px; border: 1px solid rgba(32,35,40,.10); border-radius: 22px; background: rgba(255,255,255,.87); box-shadow: 0 10px 28px rgba(40, 34, 68, .14); backdrop-filter: blur(18px); }
+    .nav-item { position: relative; display: grid; place-items: center; align-content: center; gap: 4px; border-radius: 16px; color: var(--muted); background: transparent; font-size: 9px; font-weight: 620; }
+    .nav-item.active { color: var(--ink); background: var(--surface-2); }
+    .nav-item .nav-icon { font-size: 18px; line-height: 1; }
+    .nav-badge { position: absolute; top: 5px; right: 23px; min-width: 15px; height: 15px; padding: 0 4px; display: grid; place-items: center; border-radius: 8px; color: #fff; background: var(--blue); font-size: 9px; font-weight: 700; }
+
+    .toast { position: absolute; z-index: 5; left: 16px; right: 16px; bottom: 86px; padding: 11px 13px; border-radius: 13px; color: var(--ink); background: rgba(245,245,247,.92); box-shadow: 0 10px 26px rgba(0,0,0,.28); font-size: 11px; text-align: center; animation: rise .2s ease-out; }
+    @keyframes rise { from { transform: translateY(8px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+
+    .modal-backdrop { position: absolute; z-index: 4; inset: 0; display: grid; align-items: end; background: rgba(24, 23, 29, .28); backdrop-filter: blur(4px); }
+    .sheet { padding: 11px 16px calc(18px + env(safe-area-inset-bottom)); border-radius: 25px 25px 0 0; background: var(--paper); box-shadow: 0 -12px 32px rgba(30,26,45,.15); }
+    .sheet-handle { width: 36px; height: 4px; margin: 0 auto 18px; border-radius: 2px; background: #d0d0d7; }
+    .sheet h2 { margin: 0; font-size: 20px; letter-spacing: -.035em; }
+    .sheet p { margin: 7px 0 16px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+    .sheet-input { width: 100%; height: 42px; margin: 0 0 12px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 12px; outline: 0; color: var(--ink); background: var(--surface); font-size: 13px; }
+    .sheet-input:focus { border-color: var(--ink); }
+    .pool-sheet .quota-row { margin: 3px 0 12px; }
+    .pool-member { width: 100%; display: flex; align-items: center; gap: 9px; min-height: 44px; padding: 0 10px; border-radius: 11px; background: transparent; text-align: left; }
+    .pool-member.selected { background: var(--surface-2); }
+    .pool-member-mark { width: 18px; height: 18px; display: grid; place-items: center; border: 1px solid var(--line-strong); border-radius: 6px; color: transparent; font-size: 11px; }
+    .pool-member.selected .pool-member-mark { border-color: var(--ink); color: var(--surface); background: var(--ink); }
+    .pool-member strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+    .pair-code { display: grid; place-items: center; width: 100%; height: 126px; margin-bottom: 14px; border: 1px dashed rgba(114,80,192,.35); border-radius: 17px; background: var(--brand-wash); color: var(--brand); }
+    .pair-code .qr { width: 76px; height: 76px; border: 7px solid var(--brand); background: repeating-conic-gradient(var(--brand) 0 25%, transparent 0 50%) 50% / 12px 12px; }
+    .close-sheet { width: 100%; min-height: 43px; border-radius: 13px; background: var(--surface); color: var(--muted); font-size: 13px; font-weight: 650; }
+
+    @media (max-width: 620px) {
+      body { background: var(--paper); }
+      .stage { padding: 0; }
+      .phone { width: 100%; height: 100vh; min-height: 100vh; border: 0; border-radius: 0; box-shadow: none; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <main class="stage">
+    <section class="phone" aria-label="LongRun 手机端原型">
+      <div class="app" id="app"></div>
+    </section>
+  </main>
+
+  <script>
+    const devices = [
+      {
+        id: 'macbook', name: 'MacBook Pro · 工作室', online: true, codex: 'Codex · 主窗口',
+        sessions: [
+          { id: 'landing', title: 'Landing page QA', status: 'decision', statusLabel: '等待你的决定', time: '刚刚', kind: '选择方案', quota: 68, question: '下一步采用哪种导航方案？', options: ['侧边栏导航', '顶部导航'], result: 'Agent 已整理出两种可行方案，等待你选择后继续。', resultTime: '21:12' },
+          { id: 'night', title: '夜间任务', status: 'approval', statusLabel: '等待审批', time: '12 分钟前', kind: '审批操作', quota: 23, question: '是否批准这次受授权的操作？', options: ['批准', '拒绝'], result: 'Agent 已完成本轮分析，下一步需要确认后才能继续。', resultTime: '21:06' },
+          { id: 'research', title: 'Orca 交互研究', status: 'running', statusLabel: '仍在执行', time: '18 分钟前', kind: '', quota: 84, question: '', options: [], result: 'Agent 正在执行本轮工作。', resultTime: '20:58' }
+        ],
+        accounts: [
+          { id: 'studio-main', name: 'yu@example.com', plan: 'Plus', quota: 78, poolId: 'studio' },
+          { id: 'studio-design', name: 'design@example.com', plan: 'Plus', quota: 56, poolId: 'design' },
+          { id: 'studio-research', name: 'research-key', plan: 'API Key', quota: 34, poolId: 'research' }
+        ],
+        pools: [
+          { id: 'studio', name: '创作池', accountIds: ['studio-main'] },
+          { id: 'design', name: '设计池', accountIds: ['studio-design'] },
+          { id: 'research', name: '研究池', accountIds: ['studio-research'] }
+        ]
+      },
+      {
+        id: 'macmini', name: 'Mac mini · 家庭服务器', online: false, codex: 'Codex · 工作室',
+        sessions: [
+          { id: 'adapter', title: 'API adapter review', status: 'completed', statusLabel: '本轮已结束', time: '昨天', kind: '', quota: 5, question: '', options: [], result: 'Agent 已返回结果，本轮已结束。', resultTime: '昨天 23:40' }
+        ],
+        accounts: [
+          { id: 'home-main', name: 'home@example.com', plan: 'Plus', quota: 64, poolId: 'home' },
+          { id: 'home-api', name: 'home-api-key', plan: 'API Key', quota: 42, poolId: 'home' }
+        ],
+        pools: [
+          { id: 'home', name: '家庭池', accountIds: ['home-main', 'home-api'] }
+        ]
+      }
+    ];
+
+    const state = { screen: 'inbox', deviceId: 'macbook', sessionId: null, poolId: null, selected: null, receipt: false, modal: null, devicePicker: false, toast: '' };
+    let toastTimer;
+
+    const icon = {
+      inbox: '✦', accounts: '◎', pools: '▤', devices: '▣', settings: '⚙', back: '‹', arrow: '›',
+      check: '✓', pause: 'Ⅱ', bolt: '↗', lock: '⌁', result: '◌', link: '⌘'
+    };
+
+    function getDevice(id) { return devices.find(d => d.id === id); }
+    function currentDevice() { return getDevice(state.deviceId) || devices[0]; }
+    function getSession() { const d = getDevice(state.deviceId); return d && d.sessions.find(s => s.id === state.sessionId); }
+    function getPool(id, device = currentDevice()) { return device.pools.find(pool => pool.id === id); }
+    function escapeHTML(value) { return String(value).replace(/[&<>'"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c])); }
+    function setToast(message) { state.toast = message; render(); clearTimeout(toastTimer); toastTimer = setTimeout(() => { state.toast = ''; render(); }, 2300); }
+    function closeModal() { state.modal = null; render(); }
+    function go(screen) { state.screen = screen; state.sessionId = null; state.selected = null; state.receipt = false; state.modal = null; state.devicePicker = false; render(); }
+    function openDevice(id) { state.screen = 'codex'; state.deviceId = id; state.sessionId = null; state.devicePicker = false; render(); }
+    function openSession(deviceId, sessionId) { state.screen = 'session'; state.deviceId = deviceId; state.sessionId = sessionId; state.selected = null; state.receipt = false; state.devicePicker = false; render(); }
+    function openPool(poolId) { state.poolId = poolId; state.modal = 'pool'; render(); }
+    function back() { if (state.screen === 'session') { state.screen = 'codex'; state.receipt = false; } else if (state.screen === 'codex') state.screen = 'devices'; else state.screen = 'inbox'; render(); }
+    function nav(screen) { go(screen); }
+    function toggleDevicePicker() { state.devicePicker = !state.devicePicker; state.modal = null; render(); }
+    function selectDevice(id) {
+      state.deviceId = id;
+      state.devicePicker = false;
+      state.sessionId = null;
+      state.receipt = false;
+      if (state.screen === 'session' || state.screen === 'codex') state.screen = 'codex';
+      render();
+    }
+
+    function header(scope = 'current') {
+      const device = currentDevice();
+      const label = scope === 'all' ? '全部设备' : device.name;
+      const dot = scope === 'all' ? '' : `<span class="device-switch-dot ${device.online ? '' : 'offline'}"></span>`;
+      return `<header class="topbar">
+        <div class="brand"><span class="brand-mark"><img src="longrun-mark.svg" alt="LongRun"></span><span class="brand-name">LongRun</span></div>
+        <button class="device-switch" onclick="toggleDevicePicker()" aria-label="切换设备"><span>${dot}</span><span class="device-switch-label">${escapeHTML(label)}</span><span class="device-switch-chevron">⌄</span></button>
+      </header>`;
+    }
+
+    function bottomNav(active) {
+      return `<nav class="bottom-nav" aria-label="主导航">
+        <button class="nav-item ${active === 'inbox' ? 'active' : ''}" onclick="nav('inbox')"><span class="nav-icon">${icon.inbox}</span><span>待处理</span>${active !== 'inbox' ? '<span class="nav-badge">2</span>' : ''}</button>
+        <button class="nav-item ${active === 'accounts' ? 'active' : ''}" onclick="nav('accounts')"><span class="nav-icon">${icon.accounts}</span><span>账号</span></button>
+        <button class="nav-item ${active === 'pools' ? 'active' : ''}" onclick="nav('pools')"><span class="nav-icon">${icon.pools}</span><span>资源池</span></button>
+        <button class="nav-item ${active === 'devices' ? 'active' : ''}" onclick="nav('devices')"><span class="nav-icon">${icon.devices}</span><span>设备</span></button>
+      </nav>`;
+    }
+
+    function statusClass(session) {
+      if (session.status === 'decision') return 'orange';
+      if (session.status === 'approval') return 'red';
+      if (session.status === 'completed') return 'green';
+      return 'blue';
+    }
+
+    function quotaColor(item) {
+      const quota = Number.isFinite(item.quota) ? item.quota : null;
+      if (quota === null) return 'var(--caption)';
+      if (quota <= 20) return 'var(--red)';
+      if (quota <= 40) return 'var(--orange)';
+      return 'var(--blue)';
+    }
+
+    function quotaBar(item) {
+      const quota = Number.isFinite(item.quota) ? item.quota : 0;
+      const label = Number.isFinite(item.quota) ? `${item.quota}%` : '—';
+      return `<div class="quota-row" aria-label="剩余额度 ${label}"><span class="quota-track"><span class="quota-fill" style="--quota:${quota}%;--quota-color:${quotaColor(item)}"></span><span class="quota-particles"><i></i><i></i><i></i></span></span><span class="quota-value">${label}</span></div>`;
+    }
+
+    function quotaRing(item, size = 'small') {
+      const quota = Number.isFinite(item.quota) ? item.quota : 0;
+      const label = Number.isFinite(item.quota) ? `${item.quota}%` : '—';
+      return `<span class="quota-ring ${size}" style="--quota:${quota}%;--quota-color:${quotaColor(item)}"><span>${label}</span></span>`;
+    }
+
+    function attentionCard(device, session) {
+      const statusTone = statusClass(session);
+      return `<button class="card attention-card" style="width:100%; text-align:left" onclick="openSession('${device.id}','${session.id}')">
+        <div class="card-row">
+          ${quotaRing(session)}
+          <span class="card-main"><strong>${escapeHTML(session.title)}</strong><span class="task-state ${statusTone}"><span class="state-dot"></span>${escapeHTML(session.statusLabel)}<span class="task-device">· ${escapeHTML(device.name)}</span></span></span>
+          <span class="chevron">${icon.arrow}</span>
+        </div>
+      </button>`;
+    }
+
+    function devicePicker() {
+      return `<div class="device-picker-backdrop" onclick="state.devicePicker=false;render()"><section class="device-picker" onclick="event.stopPropagation()"><div class="device-picker-title">切换设备</div>${devices.map(d => `<button class="device-option ${d.id === state.deviceId ? 'selected' : ''}" onclick="selectDevice('${d.id}')"><span class="device-option-icon"><img src="../../Sources/LongRun/Assets/codex.png" alt=""></span><span class="device-option-copy"><strong>${escapeHTML(d.name)}</strong><small>${d.accounts.length} 个账号 · ${d.sessions.length} 个守护会话</small></span>${d.id === state.deviceId ? '<span class="device-option-check">✓</span>' : ''}</button>`).join('')}</section></div>`;
+    }
+
+    function overlays() {
+      return `${state.devicePicker ? devicePicker() : ''}${state.modal === 'pairing' ? pairingSheet() : ''}${state.modal === 'newPool' ? newPoolSheet() : ''}${state.modal === 'pool' ? poolSheet() : ''}${state.toast ? `<div class="toast">${escapeHTML(state.toast)}</div>` : ''}`;
+    }
+
+    function page(content, active, scope = 'current') {
+      return `${header(scope)}<div class="content">${content}</div>${bottomNav(active)}${overlays()}`;
+    }
+
+    function inbox() {
+      const pending = [];
+      devices.forEach(d => d.sessions.filter(s => ['decision','approval'].includes(s.status)).forEach(s => pending.push({ d, s })));
+      return page(pending.map(({d,s}) => attentionCard(d,s)).join(''), 'inbox', 'all');
+    }
+
+    function devicesView() {
+      const cards = devices.map(d => `<button class="card device-card ${d.online ? '' : 'offline'}" style="width:100%; text-align:left" onclick="openDevice('${d.id}')"><div class="device-top"><span class="device-icon"><img src="../../Sources/LongRun/Assets/codex.png" alt=""></span><span class="device-copy"><strong>${escapeHTML(d.name)}</strong></span><span class="device-state ${d.online ? '' : 'offline'}" aria-label="${d.online ? '在线' : '离线'}"><span class="state-dot"></span></span></div><div class="device-bottom"><span><b>${d.sessions.length}</b> 个守护会话</span></div></button>`).join('');
+      return page(`${cards}<button class="add-device" onclick="state.modal = 'pairing'; render()"><span>＋</span>添加设备</button>`, 'devices', 'all');
+    }
+
+    function codexView() {
+      const d = currentDevice();
+      const sessions = d.sessions.map(s => `<button class="card session-row" onclick="openSession('${d.id}','${s.id}')">${quotaRing(s)}<span class="session-copy"><strong>${escapeHTML(s.title)}</strong></span><span class="session-end">${icon.arrow}</span></button>`).join('');
+      return page(`<div class="backline"><button onclick="back()">${icon.back} 设备</button><span>/</span><span>${escapeHTML(d.name)}</span></div><section class="card codex-header"><div class="codex-title"><span class="codex-logo"><img src="../../Sources/LongRun/Assets/codex.png" alt=""></span><span><strong>${escapeHTML(d.codex)}</strong></span><span class="device-state ${d.online ? '' : 'offline'}" aria-label="${d.online ? '在线' : '离线'}"><span class="state-dot"></span></span></div></section>${sessions}`, 'devices');
+    }
+
+    function accountCard(account, device) {
+      const pool = device.pools.find(item => item.id === account.poolId);
+      const initials = escapeHTML(account.name.slice(0, 1).toUpperCase());
+      return `<article class="card account-card"><div class="account-head"><span class="account-avatar">${initials}</span><span class="account-copy"><strong>${escapeHTML(account.name)}</strong><span class="account-pool">${escapeHTML(account.plan)} · ${escapeHTML(pool ? pool.name : '未分配')}</span></span><span class="account-state"></span></div>${quotaBar(account)}</article>`;
+    }
+
+    function accountsView() {
+      const d = currentDevice();
+      return page(d.accounts.map(account => accountCard(account, d)).join(''), 'accounts');
+    }
+
+    function poolMembers(pool, device = currentDevice()) {
+      return device.accounts.filter(account => pool.accountIds.includes(account.id));
+    }
+
+    function poolQuota(pool, device = currentDevice()) {
+      const values = poolMembers(pool, device).map(account => account.quota).filter(Number.isFinite);
+      return values.length ? Math.round(values.reduce((sum, value) => sum + value, 0) / values.length) : null;
+    }
+
+    function poolCard(pool, device) {
+      const members = poolMembers(pool, device);
+      return `<button class="card pool-card" onclick="openPool('${pool.id}')"><div class="pool-head"><span class="pool-icon">▤</span><span class="pool-copy"><strong>${escapeHTML(pool.name)}</strong><small>${members.length} 个账号</small></span><span class="session-end">${icon.arrow}</span></div>${quotaBar({ quota: poolQuota(pool, device) })}<div class="pool-members">${members.slice(0, 3).map(account => `<span class="member-chip">${escapeHTML(account.name)}</span>`).join('')}</div></button>`;
+    }
+
+    function poolsView() {
+      const d = currentDevice();
+      return page(`<div class="pool-toolbar"><button class="pool-action" onclick="state.modal='newPool';render()">＋ 新建资源池</button></div>${d.pools.map(pool => poolCard(pool, d)).join('')}`, 'pools');
+    }
+
+    function receiptCard() {
+      return `<section class="card receipt-card"><div class="receipt-state">已提交，等待 Mac 核对</div></section>`;
+    }
+
+    function sessionView() {
+      const d = currentDevice(), s = getSession();
+      const isPending = ['decision','approval'].includes(s.status);
+      return page(`<div class="backline"><button onclick="back()">${icon.back} ${escapeHTML(d.codex)}</button></div><div class="detail-head"><div><h1 class="detail-title">${escapeHTML(s.title)}</h1><div class="detail-status"><span class="pulse" style="background:${s.status === 'approval' ? 'var(--red)' : s.status === 'completed' ? 'var(--green)' : 'var(--orange)'}; box-shadow:0 0 0 4px ${s.status === 'approval' ? 'var(--red-wash)' : s.status === 'completed' ? 'var(--green-wash)' : 'var(--orange-wash)'}"></span><span style="color:${s.status === 'approval' ? 'var(--red)' : s.status === 'completed' ? 'var(--green)' : 'var(--orange)'}">${escapeHTML(s.statusLabel)}</span></div></div>${quotaRing(s, 'large')}</div>${isPending && !state.receipt ? `<section class="card decision-card"><p class="question">${escapeHTML(s.question)}</p><div class="choice-list">${s.options.map((o,i) => `<button class="choice ${state.selected === i ? 'selected' : ''}" onclick="state.selected = ${i}; render()"><span class="radio"></span><span>${escapeHTML(o)}</span>${i === 0 && s.status === 'approval' ? '<em>推荐</em>' : ''}</button>`).join('')}</div><button class="primary" onclick="submitDecision()" ${state.selected === null ? 'disabled style="opacity:.45;box-shadow:none"' : ''}>提交决定</button></section>` : ''}${state.receipt ? receiptCard() : ''}`, 'inbox');
+    }
+
+    function settingsView() {
+      return page(`<section class="card settings-card"><div class="setting-row"><span class="mini-icon">⌁</span><span class="setting-copy"><strong>手机设备</strong><small>此设备的 LongRun 身份</small></span><span class="setting-value">iPhone</span></div><div class="setting-row"><span class="mini-icon">▣</span><span class="setting-copy"><strong>已配对设备</strong><small>连接与授权范围</small></span><span class="setting-value">${devices.length} 台 ${icon.arrow}</span></div><div class="setting-row"><span class="mini-icon">◔</span><span class="setting-copy"><strong>状态通知</strong><small>需要你处理时提醒</small></span><span class="toggle" aria-label="已开启"></span></div></section>`, 'devices');
+    }
+
+    function pairingSheet() {
+      return `<div class="modal-backdrop" onclick="if(event.target===this){closeModal()}"><section class="sheet"><div class="sheet-handle"></div><h2>添加设备</h2><p>在 Mac 端生成一次性配对邀请，再用手机扫描二维码。</p><div class="pair-code"><div class="qr" aria-label="二维码占位"></div></div><button class="primary" onclick="closeModal();setToast('请在 Mac 端确认配对范围')">扫描二维码</button><button class="close-sheet" onclick="closeModal()">稍后添加</button></section></div>`;
+    }
+
+    function newPoolSheet() {
+      return `<div class="modal-backdrop" onclick="if(event.target===this){closeModal()}"><section class="sheet"><div class="sheet-handle"></div><h2>新建资源池</h2><input id="poolName" class="sheet-input" placeholder="资源池名称" autofocus><button class="primary" onclick="createPool()">创建资源池</button><button class="close-sheet" onclick="closeModal()">取消</button></section></div>`;
+    }
+
+    function poolSheet() {
+      const d = currentDevice(), pool = getPool(state.poolId, d);
+      if (!pool) return '';
+      return `<div class="modal-backdrop" onclick="if(event.target===this){closeModal()}"><section class="sheet pool-sheet"><div class="sheet-handle"></div><h2>${escapeHTML(pool.name)}</h2>${quotaBar({ quota: poolQuota(pool, d) })}<div>${d.accounts.map(account => { const selected = pool.accountIds.includes(account.id); return `<button class="pool-member ${selected ? 'selected' : ''}" onclick="togglePoolMember('${pool.id}','${account.id}')"><span class="pool-member-mark">✓</span><strong>${escapeHTML(account.name)}</strong></button>`; }).join('')}</div><button class="primary" onclick="closeModal()">完成</button></section></div>`;
+    }
+
+    function createPool() {
+      const d = currentDevice();
+      const input = document.getElementById('poolName');
+      const name = input && input.value.trim() ? input.value.trim() : `资源池 ${d.pools.length + 1}`;
+      const id = `pool-${Date.now()}`;
+      d.pools.push({ id, name, accountIds: [] });
+      state.modal = 'pool'; state.poolId = id; render();
+    }
+
+    function togglePoolMember(poolId, accountId) {
+      const d = currentDevice(), pool = getPool(poolId, d), account = d.accounts.find(item => item.id === accountId);
+      if (!pool || !account) return;
+      const selected = pool.accountIds.includes(accountId);
+      d.pools.forEach(item => { item.accountIds = item.accountIds.filter(id => id !== accountId); });
+      if (!selected) { pool.accountIds.push(accountId); account.poolId = poolId; } else { account.poolId = null; }
+      render();
+    }
+
+    function submitDecision() { state.receipt = true; state.selected = null; render(); }
+    function render() {
+      const view = state.screen === 'inbox' ? inbox() : state.screen === 'devices' ? devicesView() : state.screen === 'codex' ? codexView() : state.screen === 'accounts' ? accountsView() : state.screen === 'pools' ? poolsView() : state.screen === 'session' ? sessionView() : settingsView();
+      document.getElementById('app').innerHTML = view;
+    }
+    render();
+  </script>
+</body>
+</html>
