@@ -24,6 +24,10 @@ LongRun 不替代 Codex 的界面和权限。审批、业务问题、任务内�
 
 前往 [LongRun 官网](https://molmind.cn/LongRun/) 查看下载入口、平台支持和使用方式。
 
+## [Codex 启动皮肤](https://molmind.cn/LongRun/zh.html#skins)
+
+在 LongRun 的「启动皮肤」里选一款喜欢的动画，按需下载，预览并调整播放速度，再点「一键应用」。保持 LongRun 运行，下次启动 Codex 就能看到。已安装的皮肤可离线播放，点击画面即可跳过。
+
 ## LongRun 的定位
 
 - 记录明确的额度中断，等待资源恢复，再核对身份、模型、原对话和用户输入。

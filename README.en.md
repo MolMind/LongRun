@@ -24,6 +24,10 @@ LongRun does not replace Codex’s interface or permission model. Approvals, bus
 
 Visit the [LongRun website](https://molmind.cn/LongRun/) for the download entry, platform support, and usage details.
 
+## [Codex launch skins](https://molmind.cn/LongRun/#skins)
+
+Open Launch Skins in LongRun, download a skin, preview it, and adjust the playback speed. Select Apply and keep LongRun running. The animation plays the next time you launch Codex, even offline. Click to skip it.
+
 ## What LongRun is for
 
 - Record explicit quota interruptions, wait for resources to return, then re-check identity, model, conversation, and user input.
