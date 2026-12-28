@@ -165,6 +165,24 @@ package struct GuardRecord: Codable, Sendable, Equatable {
     private var lastTerminal: Date?
     // A disconnect alone proves nothing. Older journals omit this evidence.
     private var lastTurnClosed: Bool?
+    private struct ClosedTurn: Codable, Equatable, Sendable {
+        let id: String
+        let time: Date
+    }
+    private var closedTurn: ClosedTurn?
+
+    /// Unloading a finished tab can change its monitoring status to disconnected.
+    /// Keep the original deadline without weakening any handoff checks.
+    package var sessionDotUntil: Date? {
+        guard lastTurnClosed == true, failure == nil else { return nil }
+        switch status {
+        case .ended, .completed, .cancelled, .disconnected:
+            // Older journals have closure evidence but no completion timestamp.
+            return (closedTurn?.time ?? lastObservation).map { $0 + 180 }
+        default: return nil
+        }
+    }
+
     // A delayed replay of a previously handled interruption may arrive after a newer one.
     // Tombstones are local identifiers, discarded when guard is revoked.
     private var handledTurns: Set<String> = []
@@ -189,6 +207,7 @@ package struct GuardRecord: Codable, Sendable, Equatable {
         next.lastRead = lastRead
         next.lastObservation = lastObservation
         next.lastTurnClosed = lastTurnClosed
+        next.closedTurn = closedTurn
         return next
     }
 
@@ -233,6 +252,8 @@ package struct GuardRecord: Codable, Sendable, Equatable {
         guard sample.activity != .offline else { disconnect(); return }
         guard sample.time >= (lastObservation ?? .distantPast) else { return }
         if case .exhausted = sample.activity, handledTurns.contains(sample.turn) { return }
+        let previousClose = closedTurn
+        closedTurn = nil
         lastTurnClosed = nil
         guard !sample.turn.isEmpty else { status = .unknown; return }
         if let pending = failure, let intent = pending.intent {
@@ -289,6 +310,9 @@ package struct GuardRecord: Codable, Sendable, Equatable {
         }
         if status == .ended || status == .cancelled || status == .completed {
             lastTurnClosed = sample.input != .queued && sample.input != .editing
+            let firstSeen = previousClose?.id == sample.turn ? previousClose?.time ?? sample.time : sample.time
+            let reported = sample.completedAt.flatMap { $0.timeIntervalSince1970 > 0 ? $0 : nil }
+            closedTurn = ClosedTurn(id: sample.turn, time: min(firstSeen, reported ?? sample.time))
         }
     }
 

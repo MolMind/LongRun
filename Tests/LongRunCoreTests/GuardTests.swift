@@ -55,6 +55,42 @@ private func reading(_ date: Date, short: Double = 80, week: Double = 40, allowe
 }
 
 @MainActor struct GuardTests {
+    @Test func dotDeadlineSurvivesPollingRestartAndRotation() throws {
+        var record = GuardRecord(target: original, granted: start)
+        record.observe(event(.ended))
+        record.observe(event(.ended, time: start + 120))
+        #expect(record.sessionDotUntil == start + 180)
+        record.disconnect()
+        record = try JSONDecoder().decode(GuardRecord.self, from: JSONEncoder().encode(record))
+        record = record.migrated(to: original, pool: UUID())
+        #expect(record.sessionDotUntil == start + 180)
+        record.observe(event(.finished(event: "final"), turn: "next", time: start + 200))
+        #expect(record.sessionDotUntil == start + 380)
+        record.observe(event(.running, turn: "again", time: start + 201))
+        record.disconnect()
+        #expect(record.sessionDotUntil == nil)
+    }
+
+    @Test func onlyCleanTerminalStatesExpire() {
+        for activity: Activity in [.ended, .finished(event: "done"), .stopped] {
+            var record = GuardRecord(target: original, granted: start)
+            record.observe(Observation(target: original, turn: turn, activity: activity, time: start, completedAt: start - 170))
+            #expect(record.sessionDotUntil == start + 10)
+            record.observe(event(activity, time: start + 5, input: .queued))
+            #expect(record.sessionDotUntil == nil)
+            record.disconnect()
+            #expect(record.sessionDotUntil == nil)
+        }
+        for activity: Activity in [.running, .answer, .approval, .resting, .retrying, .unknown, limit] {
+            var record = GuardRecord(target: original, granted: start)
+            record.observe(event(.ended))
+            record.observe(event(activity, turn: "next", time: start + 120))
+            #expect(record.sessionDotUntil == nil)
+            record.observe(event(.offline, turn: "next", time: start + 121))
+            #expect(record.sessionDotUntil == nil)
+        }
+    }
+
     @Test func newFailureDuringQuotaReadRequiresIndependentRecheck() async throws {
         let journal = try WatchJournal()
         let host = TestHost()

@@ -93,6 +93,16 @@ import LongRunCodex
             model.journal.state.records[other.id] == nil
         else { throw Failure("unsafe recovery") }
         guard let task = model.conversations.first(where: { $0.id == target.id }) else { throw Failure("wrong target") }
+        try model.reconcile([item(target, .ended)], account: refreshed, instance: instance)
+        try model.reconcile([], account: refreshed, instance: instance)
+        let dots = SessionStatusDots(model: model, sessions: model.conversations)
+        guard dots.visible(at: now + 59).first?.status == .ended, dots.visible(at: now + 60).isEmpty,
+              model.conversations.count == 1, model.journal.state.records[target.id] != nil
+        else { throw Failure("completed tab dot expiration") }
+        try model.reconcile([item(target, .running)], account: refreshed, instance: instance)
+        try model.reconcile([], account: refreshed, instance: instance)
+        guard SessionStatusDots(model: model, sessions: model.conversations).visible(at: now + 600).first?.status == .disconnected
+        else { throw Failure("lost active tab must stay visible") }
         model.revoke(task)
         try model.reconcile(list, account: refreshed, instance: instance)
         guard model.conversations.isEmpty && model.journal.state.records[target.id] == nil else {

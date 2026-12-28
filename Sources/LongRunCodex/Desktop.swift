@@ -133,7 +133,7 @@ package struct WindowRequest: Codable, Sendable {
                     guard try await check.isSignedOut() else { throw CodexIssue.isolated }
                 }
             }
-            let relay = try Relay(endpoint: backend.endpoint)
+            let relay = try Relay(endpoint: backend.endpoint, workspace: backend.workspace)
             defer { relay.stop() }
             let url = try await relay.start()
             let config = NSWorkspace.OpenConfiguration()
@@ -143,6 +143,7 @@ package struct WindowRequest: Codable, Sendable {
             config.addsToRecentItems = false
             config.promptsUserIfNeeded = false
             var env = profile.environment
+            if let workspace = backend.workspace { env.merge(workspace.desktopEnvironment) { _, shared in shared } }
             env["CODEX_APP_SERVER_WS_URL"] = url.absoluteString
             env["CODEX_APP_SERVER_USE_LOCAL_DAEMON"] = "0"
             env["OPENAI_API_KEY"] = ""

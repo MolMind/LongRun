@@ -253,6 +253,7 @@ package struct Endpoint: Codable, Sendable, Equatable {
 @MainActor package final class Backend {
     let process: Process
     let stream: Stdio?
+    let workspace: GuardWorkspace?
     private var lease: FileLease?
     package let profile: ProfileHome
     package private(set) var endpoint: Endpoint
@@ -280,17 +281,8 @@ package struct Endpoint: Codable, Sendable, Equatable {
             "app-server", "--listen", standby ? "stdio://" : "unix://" + dir.appending(path: "control").path,
             "-c", "cli_auth_credentials_store=\"\(profile.store)\"", "--forced-login-method", apiKey ? "api" : "chatgpt",
         ]
-        if let guardIndex {
-            // Keep credentials in each profile. Only managed windows for the same
-            // pool use its stable thread index, including the preflight reader.
-            let root = profile.folder.deletingLastPathComponent().deletingLastPathComponent()
-            let indexes = try PrivateFiles.directory(root.appending(path: "GuardIndexes"))
-            let index = try PrivateFiles.directory(indexes.appending(path: guardIndex.uuidString))
-            proc.environment?["CODEX_SQLITE_HOME"] = index.path
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = .withoutEscapingSlashes
-            proc.arguments?.append(contentsOf: ["-c", "sqlite_home=" + String(decoding: try encoder.encode(index.path), as: UTF8.self)])
-        }
+        workspace = try guardIndex.map { try GuardWorkspace(profile: profile, pool: $0) }
+        try workspace?.configure(proc)
         if standby {
             stream = Stdio(configure: proc)
         } else {

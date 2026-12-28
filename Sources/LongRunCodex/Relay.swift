@@ -8,7 +8,9 @@ import LongRunCore
     private let route: String
     private let endpoint: Endpoint
     package private(set) var connected = false
-    package init(endpoint: Endpoint) throws {
+    private let workspace: GuardWorkspace?
+    init(endpoint: Endpoint, workspace: GuardWorkspace? = nil) throws {
+        self.workspace = workspace
         self.endpoint = endpoint
         self.route = "/" + (try randomToken())
         self.listener = try Loopback()
@@ -34,17 +36,36 @@ import LongRunCore
             let request = (["GET / HTTP/1.1"] + lines.dropFirst()).joined(separator: "\r\n") + "\r\n\r\n"
             try await server.write(Data(request.utf8))
             var reply = Data()
-            while reply.count < 13 { reply += try await server.read() }
-            guard reply.starts(with: "HTTP/1.1 101 ".utf8) else { return }
-            try await client.write(reply)
+            let separator = Data("\r\n\r\n".utf8)
+            while reply.range(of: separator) == nil && reply.count < 16384 { reply += try await server.read() }
+            guard reply.starts(with: "HTTP/1.1 101 ".utf8), let end = reply.range(of: separator)?.upperBound else { return }
+            let archive = workspace.map { ArchiveRelay(workspace: $0, endpoint: endpoint) }
+            try await client.write(reply.prefix(end))
+            if end < reply.endIndex {
+                let bytes = Data(reply[end...])
+                let first = await archive?.fromServer(bytes) ?? bytes
+                if !first.isEmpty { try await client.write(first) }
+            }
             deadline.cancel()
             connected = true
             await withTaskGroup(of: Void.self) { group in
                 group.addTask {
-                    do { while !Task.isCancelled { try await client.write(server.read()) } } catch {}
+                    do {
+                        while !Task.isCancelled {
+                            let bytes = try await server.read()
+                            let output = await archive?.fromServer(bytes) ?? bytes
+                            if !output.isEmpty { try await client.write(output) }
+                        }
+                    } catch {}
                 }
                 group.addTask {
-                    do { while !Task.isCancelled { try await server.write(client.read()) } } catch {}
+                    do {
+                        while !Task.isCancelled {
+                            let bytes = try await client.read()
+                            let output = await archive?.fromDesktop(bytes) ?? bytes
+                            if !output.isEmpty { try await server.write(output) }
+                        }
+                    } catch {}
                 }
                 _ = await group.next()
                 group.cancelAll()

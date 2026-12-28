@@ -159,7 +159,7 @@ struct Panel: View {
         let quota = model.poolQuota(pool)
         let status = model.codexStatus(pool)
         return VStack(alignment: .leading, spacing: 5) {
-            SessionStatusDots(sessions: model.conversations(in: pool.id))
+            SessionStatusDots(model: model, sessions: model.conversations(in: pool.id))
             HStack(spacing: 6) {
                 Text(pool.name).font(.heading(13)).lineLimit(1).longTip(pool.name)
                 Spacer(minLength: 1)
@@ -210,20 +210,33 @@ struct Panel: View {
 }
 
 struct SessionStatusDots: View {
+    let model: PanelModel
     let sessions: [Conversation]
 
     var body: some View {
-        HStack(spacing: 5) {
-            ForEach(sessions.sorted { $0.recent < $1.recent }) { session in
-                Circle().fill(session.status.sessionColor).frame(width: 7, height: 7)
-                    .accessibilityLabel(session.title + " · " + session.status.label)
+        let now = model.demo ? model.now : Date()
+        let deadlines = sessions.compactMap { model.journal.state.records[$0.id]?.sessionDotUntil }
+        // Refresh at the exact deadlines even when account polling is paused.
+        TimelineView(.explicit([now] + deadlines.filter { $0 > now }.sorted())) { context in
+            HStack(spacing: 5) {
+                ForEach(visible(at: context.date)) { session in
+                    Circle().fill(session.status.sessionColor).frame(width: 7, height: 7)
+                        .accessibilityLabel(session.title + " · " + session.status.label)
+                }
+                Spacer(minLength: 0)
             }
-            if sessions.isEmpty {
-                Circle().fill(Color.muted).frame(width: 7, height: 7)
-            }
-            Spacer(minLength: 0)
+            .frame(height: 10)
+            .accessibilityElement(children: .combine)
         }
-        .frame(height: 10)
-        .accessibilityElement(children: .combine)
+    }
+
+    func visible(at date: Date) -> [Conversation] {
+        sessions.compactMap { session -> Conversation? in
+            guard let deadline = model.journal.state.records[session.id]?.sessionDotUntil else { return session }
+            guard date < deadline else { return nil }
+            var dot = session
+            if dot.status == .disconnected { dot.status = .ended }
+            return dot
+        }.sorted { $0.recent < $1.recent }
     }
 }

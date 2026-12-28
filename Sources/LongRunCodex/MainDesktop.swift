@@ -113,10 +113,7 @@ extension Desktop {
         let defaultHome = user.appending(path: ".codex")
         let profile = try accountID.map { try ProfileHome(id: $0, createIfMissing: false) }
         if let profile, Desktop.running(profile.id) != nil { throw CodexIssue.ownership }
-        let home = profile?.home ?? defaultHome
-        // Credentials and plugins belong to the selected account profile.
-        // Codex projects, thread indexes and rollout paths remain in the
-        // original main-window state database and are shared read/write.
+        let workspace = GuardWorkspace(profile: profile, dailyHome: defaultHome)
         let socketID = UUID()
         let dir = Endpoint.socketRoot(socketID)
         try PrivateFiles.directory(dir)
@@ -124,12 +121,12 @@ extension Desktop {
         server.executableURL = install.cli
         server.arguments = [
             "app-server", "--listen", "unix://" + dir.appending(path: "control").path,
-            "-c", "sqlite_home=\"" + defaultHome.path + "\"",
         ]
         server.currentDirectoryURL = user
-        server.environment = ["HOME": user.path, "CODEX_HOME": home.path, "CODEX_SQLITE_HOME": defaultHome.path,
+        server.environment = ["HOME": user.path, "CODEX_HOME": workspace.home.path,
                               "LANG": "en_US.UTF-8",
                               "TMPDIR": URL.temporaryDirectory.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin"]
+        try workspace.configure(server)
         server.standardInput = FileHandle.nullDevice
         server.standardOutput = FileHandle.nullDevice
         server.standardError = FileHandle.nullDevice
@@ -139,21 +136,22 @@ extension Desktop {
         }
         try server.run()
         var endpoint = Endpoint(instance: UUID(), pid: server.processIdentifier, socketID: socketID,
-                                codexHome: home.path)
+                                codexHome: workspace.home.path)
         for _ in 0..<100 where server.isRunning && !endpoint.validSocket() {
             try await Task.sleep(for: .milliseconds(100))
         }
         guard endpoint.validSocket(), try mainApplication() == nil else { throw CodexIssue.mainControl }
-        let relay = try Relay(endpoint: endpoint)
+        let relay = try Relay(endpoint: endpoint, workspace: workspace)
         defer { relay.stop() }
         let url = try await relay.start()
         let config = NSWorkspace.OpenConfiguration()
         config.createsNewApplicationInstance = true
-        // Keep the renderer on the selected account home so plugins, skills,
-        // and account-scoped settings remain available after rotation. The
-        // shared SQLite home keeps project and sidebar state continuous.
-        config.environment = ["CODEX_APP_SERVER_WS_URL": url.absoluteString, "CODEX_APP_SERVER_USE_LOCAL_DAEMON": "0",
-                              "CODEX_HOME": home.path, "CODEX_SQLITE_HOME": defaultHome.path]
+        // Electron reads local projects, ordering and sidebar preferences from
+        // this directory independently of the server's thread index.
+        var environment = workspace.desktopEnvironment
+        environment["CODEX_APP_SERVER_WS_URL"] = url.absoluteString
+        environment["CODEX_APP_SERVER_USE_LOCAL_DAEMON"] = "0"
+        config.environment = environment
         let before = Date()
         let app = try await NSWorkspace.shared.openApplication(at: install.app, configuration: config)
         guard let started = app.launchDate, started >= before - 2,

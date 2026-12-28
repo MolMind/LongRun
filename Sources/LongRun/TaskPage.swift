@@ -146,7 +146,7 @@ struct GuardCodexCard: View {
         let binding = model.journal.state.guards[pool.id]
         VStack(alignment: .leading, spacing: 15) {
             HStack(spacing: 6) {
-                SessionStatusDots(sessions: sessions)
+                SessionStatusDots(model: model, sessions: sessions)
                 if let note = model.rotationNotes[pool.id] {
                     Spacer(minLength: 0)
                     Image(systemName: "exclamationmark.triangle.fill")
