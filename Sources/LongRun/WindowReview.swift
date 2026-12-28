@@ -15,6 +15,9 @@ extension PanelReview {
             "createForAccount", "emptyTask", "emptyAccounts", "compactMemberList", "compactPool", "noPools",
             "longNames", "boardList", "quotaDetail", "apiBoard", "poolFilter", "filteredTasks", "compactBoard",
             "extraPools", "boardStale", "compactOverview", "compactWelcome", "otherStatus", "noMatches", "boardNoPools",
+            "crows", "compactCrows",
+            "meadow", "compactMeadow", "daisy", "compactDaisy",
+            "skins", "compactSkins", "dragonDetail", "compactDragonDetail", "smash", "compactSmash", "eclipse", "compactEclipse", "eyes", "compactEyes", "limitless", "compactLimitless",
             "statistics", "compactStatistics", "emptyStatistics", "taskSearch", "hoverTip", "dragPool", "dragAccount",
             "ringTip", "compactRings", "ringLimits", "compactScenarios", "compactActions",
             "compactKey", "keyImport", "tokenImport", "filterOptions", "mixedAccounts", "menu-long",
@@ -101,6 +104,15 @@ extension PanelReview {
     private static func arrange(_ panel: PanelModel, label: String) throws {
         switch label {
         case "statistics", "compactStatistics": panel.load(.attention); panel.select(.statistics)
+        case "smash", "compactSmash": panel.select(.skins); panel.skins.open(.whale); panel.skins.apply()
+        case "crows", "compactCrows": panel.select(.skins); panel.skins.open(.crows); panel.skins.apply()
+        case "meadow", "compactMeadow": panel.select(.skins); panel.skins.open(.meadow); panel.skins.apply()
+        case "daisy", "compactDaisy": panel.select(.skins); panel.skins.open(.daisy); panel.skins.apply()
+        case "limitless", "compactLimitless": panel.select(.skins); panel.skins.open(.limitless); panel.skins.apply()
+        case "eyes", "compactEyes": panel.select(.skins); panel.skins.open(.eyes); panel.skins.apply()
+        case "eclipse", "compactEclipse": panel.select(.skins); panel.skins.open(.eclipse); panel.skins.apply()
+        case "dragonDetail", "compactDragonDetail": panel.select(.skins); panel.skins.open(.dragon)
+        case "skins", "compactSkins": panel.select(.skins); panel.skins.apply()
         case "emptyStatistics": panel.select(.statistics)
         case "pairingCode":
             panel.load(.overview)

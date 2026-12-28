@@ -130,7 +130,8 @@ import LongRunCore
     }
     @objc private func redoEdit() { (firstResponder as? NSTextView)?.undoManager?.redo() }
     @objc private func switchPage(_ item: NSMenuItem) {
-        model.select(item.tag == 1 ? .tasks : item.tag == 2 ? .accounts : item.tag == 4 ? .statistics : .pools)
+        guard Page.allCases.indices.contains(item.tag - 1) else { return }
+        model.select(Page.allCases[item.tag - 1])
     }
     private var acceptsManagementCommands: Bool {
         isVisible && !isMiniaturized && (isKeyWindow || NSApp.keyWindow == nil)
@@ -182,7 +183,7 @@ import LongRunCore
         edit.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         let navigation = group("前往")
-        for (index, title) in ["守护任务", "账号", "资源池", "守护统计"].enumerated() {
+        for (index, title) in ["守护任务", "账号", "资源池", "守护统计", "启动皮肤"].enumerated() {
             let item = navigation.addItem(
                 withTitle: title, action: #selector(switchPage(_:)), keyEquivalent: String(index + 1))
             item.tag = index + 1

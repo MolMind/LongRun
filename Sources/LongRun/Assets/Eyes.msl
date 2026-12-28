@@ -1,0 +1,124 @@
+#include <metal_stdlib>
+using namespace metal;
+vertex float4 vertexMain(uint i [[vertex_id]]) {
+    return float4(i==1?3.:-1.,i==2?3.:-1.,0,1);
+}
+float wave(float x){return exp(-x*x);}
+float rnd(float x){return fract(sin(x*17.13)*12351.47);}
+float noise(float x){return mix(rnd(floor(x)),rnd(floor(x)+1.),fract(x));}
+float2 turn(float2 p,float a){return float2(p.x*cos(a)-p.y*sin(a),p.x*sin(a)+p.y*cos(a));}
+float tomoe(float2 p,float a,float r,float s){
+    float angle=atan2(p.y,p.x)+a;
+    angle=fract(angle/2.094395+.5)*2.094395-1.04719755;
+    float2 q=(float2(cos(angle),sin(angle))*length(p)-float2(r,0.))/s;
+    float tail=length(q-float2(-.86,.21))-1.86;
+    float cut=length(q-float2(-1.22,1.32))-1.31;
+    float d=min(length(q)-1.,max(max(tail,-cut),-q.y));
+    return 1.-smoothstep(-.09,.09,d);
+}
+float3 iris(float2 p,bool red,float t){
+    float a=atan2(p.y,p.x), r=length(p);
+    float spin=6.7*smoothstep(.22,1.7,t)+1.6*smoothstep(1.84,2.64,t)+t*.32;
+    float3 base=red?float3(1.,.045,.155):float3(.76,.43,1.);
+    float3 dark=float3(.028,.005,.044);
+    float3 col=base*(.8+.23*r+.07*sin(a*65.+spin+r*3.)+.04*sin(103.*a));
+    float power=wave((t-1.42)*5.)+wave((t-2.32)*6.);
+    if(red){
+        col*=1.-.33*wave((r-.62)*60.);
+        col=mix(col,dark,tomoe(p,spin,.62,.124));
+        col*=1.-.7*smoothstep(.88,1.01,r);
+    }else{
+        float rings=abs(fract(r*4.8+.5)-.5);
+        col=mix(col,dark,(1.-smoothstep(.015,.073,rings))*.88);
+        col=mix(col,dark,max(tomoe(p,-spin*.61,.4167,.066),tomoe(p,-spin*.61+1.0472,.833,.074)));
+        col+=float3(.29,.48,.63)*power*wave((r-fract(t*2.))*12.);
+    }
+    float pupil=(red?.19:.115)*(1.-.36*power);
+    col=mix(dark,col,smoothstep(pupil-.012,pupil+.012,r));
+    return col+wave(length(p+float2(.22,.26))/.065)*.85;
+}
+float lightning(float2 p,float seed){
+    float y=p.y+seed;
+    float x=.11*(noise(y*8.)-.5)+.036*(noise(y*31.)-.5)+.012*(noise(y*92.)-.5);
+    float d=abs(p.x-x);
+    return 1.7*wave(d*590.)+.62*wave(d*139.)+.18*wave(d*33.);
+}
+fragment float4 eyes(float4 pos [[position]], constant float4 &u [[buffer(0)]],
+ texture2d<float> first [[texture(0)]],texture2d<float> type [[texture(1)]],texture2d<float> face [[texture(2)]]) {
+    constexpr sampler sm(coord::normalized,filter::linear,address::clamp_to_edge);
+    float2 uv=pos.xy/u.xy;
+    float t=u.z, ratio=u.x/u.y;
+    float2 xy=(uv-float2(.5,.42))*float2(ratio,1.);
+    float width=min(1.88,ratio);
+    float cut=smoothstep(1.645,1.715,t);
+    float zoom=smoothstep(1.58,2.41,t);
+    float span=mix(.47,.405,zoom)+.042*wave((t-1.61)*6.)+.018*smoothstep(2.6,3.7,t);
+    float2 v=turn(xy/width,-.038*(1.-zoom))/span;
+    bool red=v.x<0.;
+    float2 q=v*1005.+float2(976.,500.);
+    float2 f=v*547.+float2(492.,720.-17.*zoom);
+    float2 e=(q-(red?float2(473.,499.):float2(1478.,498.)))/(red?94.:156.);
+    float2 b=(f-(red?float2(219.,713.):float2(766.,693.)))/(red?73.:113.);
+    float3 src=first.sample(sm,float2(1080.-q.y,q.x)/float2(1080,1920)).rgb;
+    src*=1.-smoothstep(820.,951.,abs(q.y-500.)*2.);
+    float open=smoothstep(red?.035:.37,red?.51:.87,t);
+    float aperture=abs(e.y+.06-(red?.34:-.45)*e.x);
+    src*=1.-smoothstep(1.86*open,1.86*open+.08,aperture);
+    float3 art=face.sample(sm,clamp(f/float2(1080,1349),.006,.993)).rgb;
+    art*=1.-smoothstep(436.,534.,abs(f.x-540.));
+    art*=1.-smoothstep(230.,338.,abs(f.y-707.));
+    float3 tint=mix(float3(1.,.028,.085),float3(.54,.25,1.),smoothstep(-.20,.20,v.x));
+    float3 c=float3(.005,.006,.017);
+    float3 pic=mix(src,art,cut);
+    float2 p=mix(e,b,cut);
+    float r=length(p);
+    float visibility=smoothstep(.045,.19,max(pic.r,pic.b));
+    float color=red?pic.r-pic.g:pic.b-pic.g;
+    float irisMask;
+    float lid=red ? .32*p.x-.02 : -.32*p.x-.055;
+    float firstMask=smoothstep(lid-.03,lid+.04,p.y)*smoothstep(.52,.83,open);
+    float faceLid=red?.41*p.x+.004:-.29*p.x-.159;
+    float faceMask=smoothstep(faceLid-.022,faceLid+.023,p.y)*max(visibility*smoothstep(.028,.139,color),1.-smoothstep(.81,.96,r));
+    if(!red)faceMask*=1.-smoothstep(.678,.722,p.y+.35*p.x*p.x);
+    irisMask=(1.-smoothstep(.934,.99,r))*mix(firstMask,faceMask,cut);
+    float3 detail=iris(p,red,t);
+    pic=mix(pic,detail,irisMask);
+    float pulse=wave((t-(red?.45:.83))*6.)+.8*wave((t-1.47)*8.)+wave((t-(red?2.09:2.35))*6.);
+    float energy=open*(.26+.68*pulse);
+    float falloff=smoothstep(.0,.165,abs(v.x));
+    c+=pic*(.93+.08*sin(4.*t));
+    c+=tint*falloff*energy*(.43*wave(r*.63)+.17*wave(r*.28));
+    c+=tint*falloff*pulse*(.83*wave(p.y*48.)+.19*wave(p.y*9.))*wave(p.x*.24);
+    float ringTime=t-(red?.41:.78);
+    for(int j=0;j<3;j++){
+        float dt=ringTime-.086*j;
+        c+=tint*falloff*.45*wave((r-1.-dt*7.)*31.)*wave(dt*3.5)*smoothstep(0.,.1,dt);
+    }
+    float burst=wave((t-1.69)*12.)+.6*wave((t-2.24)*14.)+.36*wave((t-3.08)*19.);
+    float2 ray=turn(xy,.84);
+    float bolt=lightning(ray, floor(t*20.)*1.2);
+    bolt+=.54*lightning(turn(xy+.13,.67),floor(t*19.)*.73);
+    c+=float3(.48,.62,1.)*burst*(bolt+.22*wave(ray.x*4.));
+    c+=float3(.42,.38,.75)*wave((t-1.68)*19.);
+    for(int j=0;j<3;j++){
+        float2 a=xy*(7.+j*4.)+float2(-.42,.71)*t*(.68+j*.36);
+        float2 cell=floor(a);
+        float n=rnd(dot(cell,float2(41,191))+j);
+        float2 d=fract(a)-.19-.62*float2(n,rnd(n));
+        float dust=wave(length(d*float2(1.3,.72))*50.);
+        c+=mix(tint,float3(.86,.84,1.),n)*dust*smoothstep(.52,.83,n)*(.5+.47*sin(5.*t+47.*n));
+    }
+    c*=1.-smoothstep(.65,.79,uv.y);
+    float title=smoothstep(2.1,2.64,t);
+    float2 k=(uv-float2(.5,.811+.024*(1.-title)))*float2(ratio,1.)/min(.394,ratio*.46);
+    float2 st=float2(k.x+.5,k.y*2.+.292);
+    if(all(st>0.)&&all(st<1.)&&st.y<.805) {
+        float text=type.sample(sm,st).r;
+        text=max(text,.94*type.sample(sm,st+float2(.0016,.0028)).r);
+        float a=st.y<.55?title:smoothstep(2.52,2.98,t);
+        c=mix(c,mix(float3(1.,.94,.96),float3(.82,.78,1.),st.x),text*a);
+    }
+    float x=abs(k.x);
+    c+=tint*wave((k.y-.198)*410.)*.66*smoothstep(.37,.44,x)*(1.-smoothstep(.44,.76,x))*smoothstep(2.52,3.,t);
+    return float4(c*smoothstep(0.,.21,t),1.);
+}

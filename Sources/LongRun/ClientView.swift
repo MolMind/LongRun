@@ -13,7 +13,7 @@ struct ClientView: View {
             GeometryReader { geometry in
                 let compact = geometry.size.width < 980
                 HStack(spacing: 0) {
-                    rail(short: geometry.size.height < 620).frame(width: compact ? 60 : 72)
+                    rail(short: geometry.size.height < 640).frame(width: compact ? 60 : 72)
                         .padding(.top, 10)
                         .background(Color.sidebar, in: RoundedRectangle(cornerRadius: 24))
                         .padding(.top, 32).padding([.leading, .bottom], 8)
@@ -97,6 +97,7 @@ struct ClientView: View {
 
     @ViewBuilder private var main: some View {
         switch model.page {
+        case .skins: SkinPage(skin: model.skins)
         case .statistics: StatisticsPage(model: model)
         case .tasks: TaskPage(model: model)
         case .accounts: AccountPage(model: model)
@@ -110,10 +111,11 @@ struct ClientView: View {
             BrandMark(size: 38).frame(height: 47).accessibilityLabel("LongRun")
             Spacer(minLength: 12)
             VStack(spacing: 5) {
-                destination(.tasks, "shield-plus", "守护", "守护任务", "tasks")
-                destination(.accounts, "user", "账号", "账号", "accounts")
-                destination(.pools, "stack-2", "资源池", "资源池", "pools")
-                destination(.statistics, "chart.bar", "统计", "守护统计", "statistics")
+                destination(short, .tasks, "shield-plus", "守护", "守护任务", "tasks")
+                destination(short, .accounts, "user", "账号", "账号", "accounts")
+                destination(short, .pools, "stack-2", "资源池", "资源池", "pools")
+                destination(short, .statistics, "chart.bar", "统计", "守护统计", "statistics")
+                destination(short, .skins, "paintpalette", "皮肤", "启动皮肤", "skins")
             }
             .padding(.vertical, 10).frame(maxWidth: .infinity)
             .animation(reduceMotion ? nil : .spring(duration: 0.38, bounce: 0.17), value: model.page)
@@ -142,21 +144,21 @@ struct ClientView: View {
         }
     }
 
-    private func destination(_ page: Page, _ icon: String, _ title: String, _ label: String, _ id: String) -> some View
+    private func destination(_ short: Bool, _ page: Page, _ icon: String, _ title: String, _ label: String, _ id: String) -> some View
     {
         let selected = model.page == page
         return Button {
             model.select(page)
         } label: {
             VStack(spacing: 6) {
-                if page == .statistics {
+                if page == .statistics || page == .skins {
                     Image(systemName: icon).font(.system(size: 18, weight: selected ? .semibold : .regular)).frame(
                         height: 22)
                 } else {
                     Icon(icon, 22, weight: selected ? 2.1 : 1.85)
                 }
                 Text(title).font(selected ? .heading(12) : .label(12))
-            }.frame(width: 52, height: 68).contentShape(Rectangle())
+            }.frame(width: 52, height: short ? 50 : 64).contentShape(Rectangle())
                 .foregroundStyle(selected ? Color.brand : .muted)
                 .background {
                     if selected {
@@ -165,7 +167,7 @@ struct ClientView: View {
                     }
                 }
         }.buttonStyle(.plain).accessibilityLabel(label).longTip(
-            label + "  ⌘" + (page == .tasks ? "1" : page == .accounts ? "2" : page == .statistics ? "4" : "3")
+            label + "  ⌘" + String((Page.allCases.firstIndex(of: page) ?? 0) + 1)
         )
         .accessibilityIdentifier("sidebar." + id).accessibilityAddTraits(selected ? .isSelected : [])
     }

@@ -5,8 +5,8 @@ import LongRunCodex
 import LongRunAPI
 import SwiftUI
 
-enum Page: Hashable {
-    case tasks, accounts, pools, statistics
+enum Page: Hashable, CaseIterable {
+    case tasks, accounts, pools, statistics, skins
 }
 
 enum SummaryMode: String { case pools, accounts }
@@ -45,6 +45,7 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
 }
 
 @MainActor final class PanelModel: ObservableObject {
+    let skins: LaunchSkin
     let demo: Bool
     let snapshot: Bool
     let journal: WatchJournal
@@ -172,6 +173,7 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
     var unpinMenu: (() -> Void)?
 
     init(demo: Bool = false, snapshot: Bool = false) throws {
+        skins = LaunchSkin(demo: demo || snapshot)
         self.demo = demo
         self.snapshot = snapshot
         if demo { panelOpacity = 1 }

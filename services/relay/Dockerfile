@@ -7,7 +7,9 @@ RUN if find /wheelhouse -maxdepth 1 -type f -name '*.whl' -print -quit | grep -q
     else \
       pip install --no-cache-dir -r requirements.txt; \
     fi
-COPY server.py .
+COPY server.py skins.py skin-admin.html ./
+COPY skins ./skins
+ENV LONGRUN_SKIN_DIR=/data/skins
 VOLUME /data
 EXPOSE 8765 8766
 ENV LONGRUN_RELAY_DB=/data/relay.sqlite3

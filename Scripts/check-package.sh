@@ -30,6 +30,12 @@ codesign --verify --strict --deep "$point/LongRun.app"
 test -x "$contents/MacOS/LongRun"
 test -x "$contents/MacOS/LongRunHost"
 test -d "$contents/Resources/LongRun_LongRun.bundle"
+for image in services/relay/skins/*.png; do
+    test ! -e "$contents/Resources/LongRun_LongRun.bundle/Contents/Resources/${image##*/}"
+done
+for asset in Dragon.msl Whale.msl Eclipse.msl Eyes.msl Limitless.msl Crows.msl Meadow.msl Daisy.msl; do
+    cmp "$contents/Resources/LongRun_LongRun.bundle/Contents/Resources/$asset" "Sources/LongRun/Assets/$asset"
+done
 cmp "$contents/Resources/ThirdPartyNotices.txt" ThirdPartyNotices.txt
 cmp "$contents/Info.plist" Resources/Info.plist
 test "$(readlink "$point/Applications")" = "/Applications"

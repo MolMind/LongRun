@@ -1,0 +1,142 @@
+#include <metal_stdlib>
+using namespace metal;
+
+vertex float4 vertexMain(uint i [[vertex_id]]) {
+    return float4(i == 1 ? 3. : -1., i == 2 ? 3. : -1., 0, 1);
+}
+
+constexpr sampler linearClamp(coord::normalized, filter::linear, address::clamp_to_edge);
+constant float3 gold = float3(1., .72, .34);
+float glow(float x) { return exp(-x*x); }
+float seed(float2 p) {
+    float3 q = fract(p.xyx * float3(.1031, .103, .0973));
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+// Dust in three focal planes. The closest particles catch the light as soft disks.
+float motes(float2 p, float time) {
+    float light = 0.;
+    for (int i = 0; i < 3; ++i) {
+        float depth = float(i);
+        float2 grid = p * (14. - 5.*depth) - float2(.52, -.36)*time - 13.*depth;
+        float2 id = floor(grid);
+        float n = seed(id);
+        float2 q = fract(grid) - .5 + .58*(float2(seed(id+2.), seed(id+7.))-.5);
+        q += .084 * sin(time*1.7 + n*39. + float2(1., 3.));
+        float r = length(q);
+        float bokeh = (1.-smoothstep(.018,.077,r))*.24;
+        float focus = glow(r*57.) + .24*glow(r*16.);
+        light += (i == 2 ? bokeh : focus)*smoothstep(.54,.96,n)*(.55+.45*sin(n*52.+time*2.7));
+    }
+    return light;
+}
+
+// Echo the flower on the book cover.
+float daisy(float2 p, float angle) {
+    float a = atan2(p.y, p.x) + angle;
+    float r = length(p);
+    float d = length(float2((r-.59)*2.6, sin(5.*a)*1.14));
+    return max(1.-smoothstep(.85,1.05,d), 1.-smoothstep(.12,.19,r));
+}
+
+float coverage(texture2d<float> type, float2 st, float pixel) {
+    float2 d = float2(.24,.48)*pixel;
+    return .25*(type.sample(linearClamp,st+d).r + type.sample(linearClamp,st-d).r
+        + type.sample(linearClamp,st+float2(d.x,-d.y)).r + type.sample(linearClamp,st+float2(-d.x,d.y)).r);
+}
+
+float3 title(float3 color, float2 k, float pixel, float time, bool room, texture2d<float> type) {
+    float reveal = smoothstep(0.,.48,time);
+    k.y -= (1.-reveal)*.037;
+    float sweep = glow((k.x + .66 - time*.99)*5.);
+    float3 cream = mix(float3(1.,.985,.91), float3(.98,.80,.55), smoothstep(-.05,.14,k.y));
+    float2 st = float2(k.x+.5, k.y*2.+224./768.);
+    float alpha = 0.;
+    if (abs(k.x)<.5 && abs(k.y)<.138) {
+        alpha = coverage(type,st,pixel)*reveal;
+    } else if (abs(k.x)<.5 && abs(k.y-.236)<.062) {
+        st.y = (k.y-.236)*1.62 + (room ? 688. : 528.)/768.;
+        st.x = k.x*.88+.5;
+        alpha = coverage(type,st,pixel*.85)*smoothstep(.19,.64,time);
+        cream = float3(1.,.947,.814);
+    }
+    float2 v = k + float2(0.,.222);
+    float x = abs(v.x);
+    float line = glow(v.y/max(.0017,.56*pixel)) * smoothstep(.057,.088,x)*(1.-smoothstep(.12,.39,x));
+    float flower = daisy(v/.041, .7*reveal+.12*time);
+    float diamond = 1.-smoothstep(.007,.011,abs(x-.084)+abs(v.y)*.74);
+    float ornament = max(max(line, diamond),flower)*smoothstep(.01,.30,time);
+    color = mix(color, gold, ornament);
+    return mix(color, cream + sweep*.2, alpha);
+}
+
+float3 scene(float2 uv, float ratio, float height, float t, bool room, texture2d<float> photo, texture2d<float> type) {
+    bool stacked = ratio < 1.21;
+    float2 units = float2(ratio,1.);
+    float2 face = room ? float2(.66,.345) : float2(.645,.305);
+    float photoRatio = float(photo.get_width()) / float(photo.get_height());
+    float2 span = min(float2(1.), float2(ratio/photoRatio, photoRatio/ratio));
+    float progress = room ? smoothstep(1.47,4.3,t) : smoothstep(-.27,2.53,t);
+    float scale = room ? 1.058 - .056*progress : 1.044 + .044*progress;
+    float2 anchor = stacked ? float2(.50,.30) : float2(.74,.34);
+    float2 origin = clamp(face-anchor*span,0.,1.-span);
+    float2 st = face+(origin+uv*span-face)/scale;
+    float3 c = photo.sample(linearClamp,st).rgb;
+
+    float2 lamp = room ? float2(.78,.123) : float2(.565,.651);
+    float2 delta = (st-lamp)*float2(photoRatio,1.);
+    float flare = glow((t-(room ? 2.81 : 1.41))*6.);
+    c += gold*flare*(.68*glow(length(delta)*45.)+.35*glow(delta.y*380.)*glow(delta.x*6.));
+    float2 light = st-(room ? float2(.86,.04) : float2(.18,.33));
+    float rays = .5+.5*sin(54.*light.x+32.*light.y-.84*t);
+    c += gold * (.11+.03*rays)*glow(length(light)*3.6)*(.56+.44*progress);
+    float outsideFace = smoothstep(.12,.26,length((st-face)*float2(photoRatio,1.)));
+    c += gold*motes(uv*units,t)*(.68*outsideFace);
+    float y = room ? .467 : .655;
+    float2 center = stacked ? float2(.5,.77) : float2(room ? .213 : .232,y);
+    float size = stacked ? min(.686*ratio,.622) : min(.357*ratio,.69);
+    float2 k = (uv-center)*units/size;
+    float shade = stacked ? .66*smoothstep(.45,.86,uv.y) : .52*glow(length(k*float2(1.33,2.12)));
+    c *= 1.-shade;
+    float start = room ? 1.93 : .055;
+    return title(c,k,1./(height*size),t-start,room,type);
+}
+
+fragment float4 meadow(float4 pos [[position]], constant float4 &u [[buffer(0)]],
+                       texture2d<float> field [[texture(0)]], texture2d<float> type [[texture(1)]],
+                       texture2d<float> room [[texture(2)]]) {
+    float2 uv = pos.xy/u.xy;
+    float ratio = u.x/u.y, t = u.z;
+    // A sheet turns from the lower right. Project the folded back onto the page,
+    // keeping its outer edge, gilt rules and cast shadow tied to the same crease.
+    float turn = smoothstep(1.38,2.48,t);
+    float2 normal = normalize(float2(1., .34+.13*sin(turn*M_PI_F)));
+    float2 page = float2(1.,1./ratio);
+    float extent = dot(page,normal);
+    float d = dot(uv*page,normal) - mix(extent+.095,-.25,turn);
+    float3 c;
+    if (d>0.) {
+        c = scene(uv,ratio,u.y,t,true,room,type);
+        c *= 1.-.50*exp(-d*23.);
+        c += gold*.13*glow(d*192.);
+    } else {
+        float2 back = uv - normal*(2.*d - 10.*d*d)/page;
+        float margin = min(1.-back.x,(1.-back.y)/ratio);
+        c = scene(uv,ratio,u.y,t,false,field,type);
+        c *= 1. - .54 * exp(min(0.,margin*16.))*smoothstep(.0,.08,-d);
+        if (margin>0.) {
+            float3 paper = mix(float3(.64,.415,.215),float3(1.,.946,.793),smoothstep(0.,.073,-d));
+            float ridge = glow((d+.017)*108.);
+            paper += float3(.28,.23,.19)*ridge;
+            float3 ghost = field.sample(linearClamp,back).rgb;
+            paper *= .95+.06*ghost+.041*seed(pos.xy);
+            float rules = glow((margin-.035)*680.) + glow((margin-.043)*480.);
+            paper = mix(paper,float3(.67,.394,.13),.72*rules);
+            paper += .14*glow(margin*530.);
+            c = mix(c,paper,smoothstep(0.,.004,margin));
+        }
+    }
+    float vignette = 1.-.13*dot(uv-.5,uv-.5);
+    return float4(c*vignette*mix(.32,1.,smoothstep(0.,.34,t)),1.);
+}

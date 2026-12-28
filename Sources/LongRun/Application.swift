@@ -58,6 +58,7 @@ import UserNotifications
                 self, selector: #selector(codexChanged), name: NSWorkspace.didActivateApplicationNotification, object: nil)
             NSWorkspace.shared.notificationCenter.addObserver(
                 self, selector: #selector(codexChanged), name: NSWorkspace.didTerminateApplicationNotification, object: nil)
+            panel.skins.observeLaunches()
             panel.updateForeground()
             panel.restorePhoneConnections()
         }

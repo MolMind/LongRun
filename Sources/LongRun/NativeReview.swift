@@ -1,8 +1,106 @@
 import AppKit
 import LongRunCore
+import Metal
 import SwiftUI
 
 extension PanelReview {
+    private static func checkSkinTracking() throws {
+        let rect=CGRect(x:20,y:280,width:960,height:600)
+        func row(_ id:CGWindowID,_ pid:pid_t=42)->[String:Any] {
+            ["kCGWindowNumber":id,"kCGWindowOwnerPID":pid,"kCGWindowLayer":0,
+             "kCGWindowBounds":["X":20,"Y":20,"Width":960,"Height":600] as [String:CGFloat]]
+        }
+        let panel=row(9,99), splash=row(1), main=row(2)
+        var session=SkinTracking(owner:42,preview:nil,started:0)
+        func tick(_ time: Double,_ windows:[[String:Any]],_ active:Bool=true)->SkinTracking.Action {
+            session.update(now:time,foreground:active,top:900,windows:windows,panel:9)
+        }
+        guard tick(0,[]) == .wait,
+              tick(0.2,[splash]) == .display(1,rect,raise:true),
+              tick(0.3,[panel,splash]) == .display(1,rect,raise:false),
+              tick(0.5,[splash,panel]) == .display(1,rect,raise:true),
+              tick(0.7,[panel]) == .pause,
+              tick(1.1,[main]) == .display(2,rect,raise:true),
+              tick(1.2,[panel,main],false) == .pause,
+              tick(1.5,[main]) == .display(2,rect,raise:true),
+              tick(2,[]) == .pause,tick(3.6,[]) == .finish
+        else {throw Failure("skin launch window handoff")}
+        session=SkinTracking(owner:42,preview:1,started:0)
+        guard tick(0,[main,splash]) == .display(1,rect,raise:true),tick(0.8,[main]) == .pause
+        else {throw Failure("skin preview changed window")}
+        print("PASS skin window replacement, ordering, focus and preview isolation")
+    }
+
+    // Exercise the same Metal pipeline as the overlay, without activating a real Codex window.
+    private static func checkSkinFrames(_ renderer: SkinRenderer, theme: SkinTheme) throws {
+        for (w, h) in [(320, 180), (180, 224)] {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+            descriptor.usage = .renderTarget
+            descriptor.storageMode = .shared
+            guard let target = renderer.device.makeTexture(descriptor: descriptor) else {
+                throw Failure("skin preview target")
+            }
+            func pixels(at time: Float) throws -> [UInt8] {
+                guard let frame = renderer.frame(into: target, time: time) else { throw Failure("skin frame") }
+                frame.commit()
+                frame.waitUntilCompleted()
+                guard frame.status == .completed else { throw Failure("skin render failed") }
+                var pixels = [UInt8](repeating: 0, count: w * h * 4)
+                target.getBytes(&pixels, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+                return pixels
+            }
+            func average(_ time: Float) throws -> Int {
+                let pixels = try pixels(at: time)
+                let total = stride(from: 0, to: pixels.count, by: 4).reduce(0) { sum, i in
+                    sum + Int(pixels[i]) + Int(pixels[i + 1]) + Int(pixels[i + 2])
+                }
+                return total / (3 * w * h)
+            }
+            if theme == .meadow {
+                let field = try average(1.1), page = try average(1.94), study = try average(3.1)
+                guard min(field, study) > 55, page > max(field, study) + 10 else {
+                    throw Failure("page turn \(w)×\(h) · \(field), \(page), \(study)")
+                }
+                continue
+            }
+            if theme == .daisy {
+                // The red paddle fills the frame at the cut, then settles beside the face.
+                func paddleArea(_ time: Float) throws -> Double {
+                    let frame = try pixels(at: time)
+                    let red = stride(from: 0, to: frame.count, by: 4).count {
+                        frame[$0 + 2] > 215 && frame[$0 + 1] < 90 && frame[$0] < 100
+                    }
+                    return Double(red) / Double(w * h)
+                }
+                let book = try paddleArea(1.1), cut = try paddleArea(1.93), hand = try paddleArea(2.84)
+                guard cut > 0.3, hand > book + 0.01, hand < 0.2 else {
+                    throw Failure("paddle transition \(w)×\(h) · \(book), \(cut), \(hand)")
+                }
+                continue
+            }
+            if theme == .crows {
+                let moon = try average(0.85), wings = try average(2), seal = try average(3.2)
+                guard min(moon, seal) > 24, wings < min(moon, seal) / 2 else {
+                    throw Failure("crow transition \(w)×\(h) · \(moon), \(wings), \(seal)")
+                }
+                continue
+            }
+            if theme == .limitless {
+                let eye = try average(0.63), orb = try average(1.72), ink = try average(3.26)
+                guard eye > 8, orb > 8, ink > max(eye, orb) else {
+                    throw Failure("limitless sequence \(w)×\(h) · \(eye), \(orb), \(ink)")
+                }
+                continue
+            }
+            let day = try average(0.9), dark = try average(2.12), night = try average(3.2)
+            guard day > 150, dark < 10, (20...125).contains(night) else {
+                throw Failure("eclipse sequence \(w)×\(h) · \(day), \(dark), \(night)")
+            }
+        }
+        print("PASS \(theme.rawValue) animation frames in wide and narrow windows")
+    }
+
     /// Isolated, transparent windows receive events directly. No global input,
     /// foreground activation, login, notification, or system clipboard access.
     static func checkNativeClient() async throws {
@@ -155,10 +253,71 @@ extension PanelReview {
         guard model.page == .accounts else { throw Failure("accounts shortcut") }
         try await key("1", code: 18, command: true)
         guard model.page == .tasks else { throw Failure("tasks shortcut") }
+        try await key("5", code: 23, command: true)
+        guard model.page == .skins else { throw Failure("skins shortcut") }
+        try checkSkinTracking()
+        guard !model.skins.enabled else { throw Failure("unexpected default skin") }
+        for theme in SkinTheme.allCases {
+            guard let renderer = SkinRenderer(speed: 1, theme: theme, files: model.skins.library.files(theme.rawValue)) else { throw Failure("skin renderer \(theme)") }
+            if [.eclipse, .limitless, .crows, .meadow, .daisy].contains(theme) {
+                try checkSkinFrames(renderer, theme: theme)
+            }
+        }
+        try await click(290, 188)
+        guard model.skins.showingDetails, model.skins.selection == .dragon else { throw Failure("skin details") }
+        model.skins.speed = 1.25
+        try await click(1124, 61)
+        guard model.skins.active == .dragon else { throw Failure("apply skin") }
+        try await click(116, 61)
+        guard !model.skins.showingDetails else { throw Failure("return to skin gallery") }
+        try await click(590, 188)
+        guard model.skins.selection == .whale, model.skins.speed == 1 else { throw Failure("independent skin speed") }
+        guard model.skins.active == .dragon else { throw Failure("selecting a skin changed the active skin") }
+        try await click(1124, 61)
+        guard model.skins.active == .whale else { throw Failure("switch skin") }
+        try await click(116, 61)
+        try await click(965, 188)
+        guard model.skins.showingDetails, model.skins.selection == .eclipse, model.skins.active == .whale,
+            model.skins.speed == 1 else { throw Failure("eclipse details") }
+        try await click(1124, 61)
+        guard model.skins.active == .eclipse else { throw Failure("apply eclipse") }
+        try await click(116, 61)
+        try await click(275, 430)
+        guard model.skins.showingDetails, model.skins.selection == .eyes, model.skins.active == .eclipse else {
+            throw Failure("eyes details")
+        }
+        try await click(1124, 61)
+        guard model.skins.active == .eyes else { throw Failure("apply eyes") }
+        try await click(116, 61)
+        try await click(590, 430)
+        guard model.skins.showingDetails, model.skins.selection == .limitless, model.skins.active == .eyes else {
+            throw Failure("limitless details")
+        }
+        try await click(1124, 61)
+        guard model.skins.active == .limitless else { throw Failure("apply limitless") }
+        try await click(116, 61)
+        try await click(965, 430)
+        guard model.skins.showingDetails, model.skins.selection == .crows, model.skins.active == .limitless else {
+            throw Failure("crows details")
+        }
+        try await click(1124, 61)
+        guard model.skins.active == .crows else { throw Failure("apply crows") }
+        for (theme, x) in [(SkinTheme.meadow, 275.0), (.daisy, 590.0)] {
+            let previous = model.skins.active
+            try await click(116, 61)
+            try await click(x, 690)
+            guard model.skins.showingDetails, model.skins.selection == theme, model.skins.active == previous,
+                model.skins.speed == 1 else { throw Failure("\(theme) details") }
+            try await click(1124, 61)
+            guard model.skins.active == theme else { throw Failure("apply \(theme)") }
+        }
+        try await click(1124, 61)
+        guard !model.skins.enabled else { throw Failure("restore default skin") }
+        print("PASS skin renderer, preview resources and application controls")
         try await key("4", code: 21, command: true)
         guard model.page == .statistics else { throw Failure("statistics shortcut") }
         try await Task.sleep(for: .milliseconds(420))
-        try await click(43, 404)
+        try await click(43, 349)
         guard model.page == .pools else { throw Failure("sidebar pools \(model.page)") }
         try await click(485, 124)
         guard model.page == .pools else { throw Failure("header navigated") }
@@ -189,7 +348,7 @@ extension PanelReview {
         else { throw Failure("new pool spotlight and scroll") }
         print("PASS newly created pool remains on board and scrolls into view")
         model.book.accounts.removeAll { $0.name == "API 账号" }
-        try await click(43, 332)
+        try await click(43, 280)
         guard model.page == .accounts else { throw Failure("sidebar accounts") }
         try await click(1111, 71)
         guard model.current == .credentials else { throw Failure("add account") }

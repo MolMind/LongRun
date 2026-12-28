@@ -1,0 +1,131 @@
+#include <metal_stdlib>
+using namespace metal;
+vertex float4 vertexMain(uint i [[vertex_id]]){return float4(i==1?3.:-1.,i==2?3.:-1.,0,1);}
+float g(float a){return exp(-a*a);}
+float rnd(float2 p){float3 q=fract(p.xyx*float3(.1031,.1030,.0973));q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
+float2 spin(float2 p,float a){return float2(cos(a)*p.x-sin(a)*p.y,sin(a)*p.x+cos(a)*p.y);}
+float grain(float2 v){
+    float2 p=floor(v),f=smoothstep(0.,1.,fract(v));
+    return mix(mix(rnd(p),rnd(p+float2(1,0)),f.x),mix(rnd(p+float2(0,1)),rnd(p+1.),f.x),f.y);
+}
+float flare(float2 d){
+    return g(length(d)*23.)+.8*g(d.y*710.)*g(d.x*4.)+.37*g(d.y*130.)*g(d.x*6.)+.16*g(length(d)*6.);
+}
+float3 sphere(float2 p,float t,float rad){
+    float3 sum=0.;
+    float r=length(p)/rad,a=atan2(p.y,p.x);
+    float n=grain(p*41.+t*.7)+.45*grain(p*95.-t*3.);
+    float3 purple=float3(.63,.096,1.);
+    sum+=purple*(.36*g(r*.48)+.68*g((r-1.+.045*n)*18.));
+    sum+=float3(.69,.48,1.)*(1.08*g(r*3.2)+.3*g(r*1.2)*n);
+    for(int i=0;i<4;i++){
+        float2 q=spin(p,1.36*i+t*(.44+i*.11))/rad;
+        float arc=length(q*float2(.71,2.2))-(1.+.24*i)+.035*n;
+        float k=pow(.5+.5*sin(atan2(q.y,q.x)*2.-t*7.+i),3.);
+        sum+=float3(.86,.35,1.)*k*(g(arc*98.)+.28*g(arc*18.));
+    }
+    float ray=sin(a*8.-t*5.+r*3.+n);
+    return sum+purple*.42*g((ray-1.)*8.)*g(r*.64);
+}
+fragment float4 limitless(float4 pos [[position]],constant float4 &u [[buffer(0)]],
+texture2d<float> ice [[texture(0)]],texture2d<float> letters [[texture(1)]],
+texture2d<float> orb [[texture(2)]],texture2d<float> ink [[texture(3)]]){
+    constexpr sampler sm(coord::normalized,filter::linear,address::clamp_to_edge);
+    float2 uv=pos.xy/u.xy;
+    float t=u.z,A=u.x/u.y;
+    float2 p=uv*float2(A,1.);
+    float3 cyan=float3(.07,.82,1.),red=float3(1.,.052,.18),purple=float3(.69,.13,1.);
+    float3 c=0.;
+    float flash=g((t-1.105)*19.);
+    float merge=smoothstep(1.16,1.93,t);
+    bool portrait=A<1.32;
+    float2 center=float2(A*(portrait?.273:.365),.465);
+    float2 d=p-center;
+    float r=length(d), a=atan2(d.y,d.x);
+    float n=grain(p*6.)*.5+grain(p*19.)*.18+grain(p*75.)*.07+grain(p*250.)*.04;
+    float blast=smoothstep(2.13,2.63,t);
+    float front=(t-2.13)*max(3.6,1.55*A)-r+.28*(n-.43)+.04*sin(11.*a+t);
+    float reveal=smoothstep(-.052,.046,front);
+    if(t<1.19){
+        float force=smoothstep(.02,.63,t);
+        float2 eye=float2(A*(.61-.06*t),.47+.026*t);
+        float2 v=spin(p-eye,.052*(1.-t));
+        float2 q=v*(465.+154.*force-308.*smoothstep(.84,1.18,t))+float2(570,582);
+        float3 pic=ice.sample(sm,q/float2(1080,1350)).rgb;
+        float shade=smoothstep(0.,90.,q.x)*(1.-smoothstep(985.,1080.,q.x))*(1.-smoothstep(790.,910.,q.y));
+        float beam=abs(v.y+.33*v.x);
+        float open=smoothstep(-.03,.45,t);
+        c=pic*shade*(1.-smoothstep(open*.59,open*.59+.12,beam))*(.38+.72*force);
+        float2 e=spin(v,.34);
+        c+=cyan*(.3+g((t-.57)*6.))*flare(e);
+        c+=cyan*.49*g((length(v)-.034-.46*max(0.,t-.48))*400.)*g((t-.53)*6.);
+        c+=cyan*flash*.64;
+    }
+    if(t>.99 && t<2.7){
+        float2 q=d*max(1.,1.12/A)*(895.-103.*merge-294.*smoothstep(1.93,2.35,t))+float2(339,599);
+        float3 img=orb.sample(sm,q/float2(1080,1920)).rgb;
+        float shade=smoothstep(0.,178.,q.x)*(1.-smoothstep(992.,1080.,q.x));
+        float3 scene=img*shade*(.48+.48*merge)+purple*.064*g(r*1.35);
+        scene+=cyan*(flare((q-float2(662,655))/867.)+flare((q-float2(812,727))/867.))*(.25+.52*g((t-1.47)*7.));
+        float theta=3.33+(t-1.1)*3.76;
+        for(int i=0;i<2;i++){
+            float3 hue=i==0?cyan:red;
+            for(int j=0;j<18;j++){
+                float f=float(j)/18.;
+                float2 loc=spin(float2(.31*(1.-merge)+f*.104,0.),theta+i*3.14159-f*1.64);
+                float dist=length(d-loc);
+                scene+=hue*(g(dist*34.)*.33+g(dist*11.)*.052)*(1.-f)*(1.-.88*merge);
+            }
+        }
+        scene+=sphere(d,t,.141+.02*merge)*(.24+.49*merge);
+        scene+=float3(.9,.71,1.)*flare(d)*g((t-1.96)*8.);
+        scene+=purple*g((r-(t-1.91)*1.88)*122.)*smoothstep(1.91,2.,t);
+        c=mix(c,scene,smoothstep(1.055,1.15,t));
+    }
+    c+=float3(.78,.87,1.)*flash*.58;
+    if(t>2.05){
+        float2 focal=portrait?float2(A*.523,.521):float2(A*.702,.696);
+        float2 v=p-focal;
+        float2 q=v*(portrait?max(1.08,.88/A):1.)*(785.+314.*smoothstep(2.13,2.99,t)-52.*smoothstep(3.,4.1,t))+float2(502.,915.);
+        float3 pic=ink.sample(sm,q/float2(941.,1672.)).rgb;
+        float3 paper=float3(.937,.907,.868)+.036*(n-.4);
+        float edge=min(q.x,941.-q.x)+147.*(n-.4);
+        float alpha=smoothstep(0.,106.,edge);
+        float2 brush=spin(v,-.72);
+        float streak=grain(brush*float2(5.,83.))*.55+grain(brush*float2(11.,320.))*.34;
+        float splat=grain(p*46.)*.57+grain(p*139.)*.29+grain(p*530.)*.14;
+        float field=(edge+95.)/280.+(streak-.49)*1.26+(splat-.51)*1.53;
+        float scatter=smoothstep(.51,.58,field)*(1.-smoothstep(24.,126.,edge));
+        paper=mix(paper,mix(float3(.048,.022,.086),float3(.44,.07,.61),smoothstep(.52,.83,streak)),scatter);
+        alpha=smoothstep(.0,.62,edge/119.+(splat-.5)*1.48)*smoothstep(-.01,22.,edge);
+        float3 scene=mix(paper,pic,alpha);
+        float orbit=length(spin(v,-.65)*float2(.81,1.16));
+        scene-=float3(.17,.23,.08)*g((orbit-.648-.034*sin(t*2.))*750.)*(1.-alpha);
+        float2 w=(q-float2(502.,915.))/1080.;
+        scene+=sphere(w,t,.078)*(.46+.17*sin(t*8.));
+        scene+=cyan*flare(spin((q-float2(552,554))/1220.,-.23))*(.18+.59*g((t-3.09)*9.));
+        scene+=cyan*flare(spin((q-float2(648,575))/1220.,-.23))*.26;
+        if(portrait)scene=mix(scene,float3(.937,.907,.868)+.036*(n-.4),smoothstep(.62,.81,uv.y));
+        else scene=mix(scene,float3(.937,.907,.868)+.036*(n-.4),1.-smoothstep(.35,.48,uv.x));
+        float2 k=portrait?(p-float2(A*.5,.823))/min(.47,A*.53):(p-float2(A*.219,.466))/min(.505,A*.308);
+        float2 st=float2(k.x+.5,k.y*2.+.292);
+        float inky=smoothstep(2.52,2.98,t-.28*k.x);
+        if(all(st>0.)&&all(st<1.)&&st.y<.80){
+            float text=max(letters.sample(sm,st).r,letters.sample(sm,st+float2(.002,.002)).r);
+            scene=mix(scene,st.y<.53?float3(.067,.034,.11):float3(.29,.067,.43),text*inky);
+        }
+        float rule=g((k.y-.202)*490.)*smoothstep(.32,.39,abs(k.x))*(1.-smoothstep(.40,.51,abs(k.x)));
+        scene-=float3(.58,.77,.32)*rule*inky;
+        c=mix(c,scene,reveal);
+        c+=purple*(1.-blast)*g(front*11.)+.63*float3(1.,.8,1.)*g((t-2.18)*14.);
+    }
+    for(int j=0;j<3;j++){
+        float2 grid=spin(p,.54)*(6.+j*5.)+float2(.38,1.1)*t*(.61+j*.41);
+        float2 cell=floor(grid);
+        float h=rnd(cell);
+        float2 delta=fract(grid)-.17-.66*float2(h,rnd(cell+4.));
+        float mote=g(length(delta*float2(1.65,.65))*31.)*smoothstep(.53,.94,h)*(.6+.4*sin(t*4.+h*93.));
+        c+=mix(mix(cyan,red,h),float3(-.33,-.52,-.12),reveal)*mote;
+    }
+    return float4(c*smoothstep(.0,.26,t)+.021*(rnd(pos.xy)-.5),1.);
+}

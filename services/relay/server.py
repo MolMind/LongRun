@@ -534,6 +534,8 @@ class Relay:
 
     async def start(self, host: str, port: int, health_port: int, tls: ssl.SSLContext | None):
         ws_server = await serve(self.handler, host, port, ssl=tls, max_size=MAX_FRAME, compression=None, ping_interval=20)
+        from skins import Skins
+        skins = Skins.configured()
         async def health(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
             try:
                 header = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 2)
@@ -548,6 +550,9 @@ class Relay:
                 path = path.rstrip("/") or "/"
                 fields = {line.split(":", 1)[0].lower(): line.split(":", 1)[1].strip() for line in lines[1:] if ":" in line}
                 length = int(fields.get("content-length", "0") or "0")
+                if skins and path.startswith("/v1/skins/"):
+                    await skins.handle(method, path[len("/v1/skins"):], fields, length, reader, writer)
+                    return
                 if not 0 <= length <= MAX_FRAME: raise ValueError("invalid length")
                 body_bytes = await asyncio.wait_for(reader.readexactly(length), 5) if length else b""
                 status, result = 404, {"ok": False}

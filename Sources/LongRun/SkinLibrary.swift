@@ -1,0 +1,249 @@
+import AppKit
+import CryptoKit
+import ImageIO
+
+struct SkinItem: Codable, Identifiable, Sendable {
+    struct Asset: Codable, Sendable {
+        let sha256: String
+        let size: Int
+        func check(_ data: Data) throws {
+            guard data.count == size, SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == sha256,
+                data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]), data.count > 26, data[24] == 8,
+                [2, 6].contains(data[25]),
+                let src = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(src) == 1,
+                let properties = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+                let w = properties[kCGImagePropertyPixelWidth] as? Int,
+                let h = properties[kCGImagePropertyPixelHeight] as? Int,
+                (1...4096).contains(w), (1...4096).contains(h), w * h <= 8388608,
+                CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+                    != nil
+            else { throw URLError(.cannotDecodeContentData) }
+        }
+    }
+    let id, name, edition: String
+    let template: SkinTheme
+    let version: Int
+    let files: [String: Asset]
+    var size: Int { files.values.reduce(0) { $0 + $1.size } }
+
+    static let publicKey = Data(base64Encoded: "F9KLiHOLKEt0Wr80tpA06p7/hdPyxb5pPR1eI+Ix3xk=")!
+
+    static func catalog(_ data: Data, keyData: Data) throws -> [SkinItem] {
+        struct Envelope: Decodable { let payload, signature: Data }
+        let decoder = JSONDecoder()
+        let signed = try decoder.decode(Envelope.self, from: data)
+        let key = try Curve25519.Signing.PublicKey(
+            rawRepresentation: keyData)
+        guard key.isValidSignature(signed.signature, for: signed.payload) else {
+            throw URLError(.noPermissionsToReadFile)
+        }
+        // Older clients ignore new renderer templates.
+        struct Row: Decodable {
+            let item: SkinItem?
+            init(from decoder: Decoder) throws { item = try? SkinItem(from: decoder) }
+        }
+        let rows = try decoder.decode([Row].self, from: signed.payload).compactMap(\.item)
+        var ids = Set<String>()
+        for row in rows {
+            let slots =
+                ["cover", row.template.rawValue] + row.template.extraArt + (row.template == .crows ? ["Plumage"] : [])
+            guard row.id.wholeMatch(of: /[A-Za-z][A-Za-z0-9_-]{0,47}/) != nil, ids.insert(row.id.lowercased()).inserted,
+                row.version > 0, Set(slots) == Set(row.files.keys),
+                row.files.values.allSatisfy({
+                    $0.sha256.wholeMatch(of: /[a-f0-9]{64}/) != nil && (1...12582912).contains($0.size)
+                })
+            else { throw URLError(.badServerResponse) }
+        }
+        return rows
+    }
+}
+
+private final class SkinProgress: NSObject, URLSessionDownloadDelegate {
+    let limit: Int64
+    let report: @Sendable (Double) -> Void
+    init(_ size: Int, _ report: @escaping @Sendable (Double) -> Void) { limit = Int64(size); self.report = report }
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+    }
+    func urlSession(
+        _ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64
+    ) {
+        if totalBytesWritten > limit || totalBytesExpectedToWrite > limit {
+            downloadTask.cancel()
+        } else {
+            report(Double(totalBytesWritten))
+        }
+    }
+}
+
+@MainActor final class SkinLibrary: ObservableObject {
+    @Published private(set) var catalog = [SkinItem]()
+    @Published private(set) var installed = [String: SkinItem]()
+    @Published private(set) var progress = [String: Double]()
+    @Published private(set) var refreshing = false
+    @Published var notice: String?
+    private var jobs = [String: Task<Void, Never>]()
+    private let root, endpoint: URL
+    private let fixtures: URL?
+    private let keyData: Data
+    private var signed = Data()
+    private static let session = URLSession(configuration: .ephemeral)
+    var items: [SkinItem] {
+        let listed = Set(catalog.map(\.id))
+        let current = catalog.map { item in
+            if let local = installed[item.id], local.version > item.version { return local }
+            return item
+        }
+        return current + installed.values.filter { !listed.contains($0.id) }.sorted { $0.id < $1.id }
+    }
+    init(demo: Bool) {
+        let env = ProcessInfo.processInfo.environment
+        fixtures = demo ? env["LONGRUN_SKIN_FIXTURES"].map { URL(fileURLWithPath: $0) } : nil
+
+        let production = URL(string: "https://relay.example.invalid/LongRun/v1/skins")!
+        endpoint = env["LONGRUN_SKIN_URL"].flatMap(URL.init(string:)) ?? production
+        // A local demo uses a temporary key and a separate, disposable library.
+        let localDemo = demo && endpoint.host == "127.0.0.1" && fixtures == nil
+        if localDemo, let path = env["LONGRUN_DEMO_SKIN_DIR"], let key = env["LONGRUN_DEMO_SKIN_PUBLIC_KEY"],
+            let raw = Data(base64Encoded: key)
+        {
+            root = URL(fileURLWithPath: path).appending(path: "DemoSkins")
+            keyData = raw
+        } else {
+            root = URL.applicationSupportDirectory.appending(path: demo ? "LongRunDemo/Skins" : "LongRun/Skins")
+            keyData = SkinItem.publicKey
+        }
+        if let fixtures {
+            catalog =
+                (try? SkinItem.catalog(Data(contentsOf: fixtures.appending(path: "fixtures.json")), keyData: keyData))
+                ?? []
+            for item in catalog { installed[item.id] = item }
+            return
+        }
+        let fm = FileManager.default
+        if let data = try? Data(contentsOf: root.appending(path: "catalog.json")),
+            let rows = try? SkinItem.catalog(data, keyData: keyData)
+        {
+            signed = data; catalog = rows
+        }
+        for dir in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        where dir.hasDirectoryPath && dir.lastPathComponent != "_covers" {
+            if let data = try? Data(contentsOf: dir.appending(path: "current.json")),
+                let row = try? SkinItem.catalog(data, keyData: keyData).first(where: { $0.id == dir.lastPathComponent }
+                ),
+                row.files.keys.allSatisfy({ fm.fileExists(atPath: location(row, $0).path) })
+            {
+                installed[row.id] = row
+            }
+        }
+    }
+
+    private func location(_ item: SkinItem, _ slot: String) -> URL {
+        if let fixtures {
+            let covers = ["Dragon": "Starfall", "Whale": "Smash", "Eclipse": "Nightfall", "Eyes": "Awakening"]
+            let stem = slot == "cover" ? covers[item.id] ?? item.id + "Cover" : slot
+            return fixtures.appending(path: stem + ".png")
+        }
+        return root.appending(path: "\(item.id)/\(item.version)/\(slot).png")
+    }
+    func files(_ id: String) -> [String: URL] {
+        guard let item = installed[id] else { return [:] }
+        return Dictionary(uniqueKeysWithValues: item.files.keys.map { ($0, location(item, $0)) })
+    }
+    nonisolated private static func fetch(
+        _ url: URL, limit: Int, report: @escaping @Sendable (Double) -> Void = { _ in }
+    ) async throws -> Data {
+        let (tmp, response) = try await session.download(
+            for: URLRequest(url: url, timeoutInterval: 25), delegate: SkinProgress(limit, report))
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+            try tmp.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max <= limit
+        else { throw URLError(.badServerResponse) }
+        return try Data(contentsOf: tmp)
+    }
+    func refresh() async {
+        guard fixtures == nil, !refreshing else { return }
+        refreshing = true; defer { refreshing = false }
+        do {
+            let data = try await Self.fetch(endpoint.appending(path: "catalog"), limit: 2097152)
+            let rows = try SkinItem.catalog(data, keyData: keyData)
+            try FileManager.default.createDirectory(
+                at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try data.write(to: root.appending(path: "catalog.json"), options: .atomic)
+            signed = data; catalog = rows; notice = nil
+            let cache = root.appending(path: "_covers")
+            let keep = Set(rows.compactMap { $0.files["cover"]?.sha256 })
+            for url in (try? FileManager.default.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil)) ?? []
+            where url.pathExtension == "png" && !keep.contains(url.deletingPathExtension().lastPathComponent) {
+                try? FileManager.default.removeItem(at: url)
+            }
+        } catch { if !Task.isCancelled { notice = "无法更新皮肤列表，已安装的皮肤仍可使用。" } }
+    }
+    func cover(_ item: SkinItem) async -> NSImage? {
+        guard let asset = item.files["cover"] else { return nil }
+        if installed[item.id]?.version == item.version { return NSImage(contentsOf: location(item, "cover")) }
+        let cache = root.appending(path: "_covers")
+        let url = cache.appending(path: asset.sha256 + ".png")
+        if let data = try? Data(contentsOf: url), (try? asset.check(data)) != nil { return NSImage(data: data) }
+        do {
+            let data = try await Self.fetch(endpoint.appending(path: "files/" + asset.sha256), limit: asset.size)
+            try asset.check(data)
+            try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+            try? data.write(to: url, options: .atomic)
+            return NSImage(data: data)
+        } catch { return nil }
+    }
+
+    func cancel(_ id: String) { jobs[id]?.cancel() }
+    func install(_ item: SkinItem) {
+        let id = item.id
+        guard fixtures == nil, jobs[id] == nil, catalog.contains(where: { $0.id == id && $0.version == item.version })
+        else { return }
+        progress[id] = 0; notice = nil
+        jobs[id] = Task { [self, signed] in
+            defer { jobs[id] = nil; progress[id] = nil }
+            let fm = FileManager.default
+            let folder = root.appending(path: id)
+            let stage = folder.appending(path: UUID().uuidString)
+            defer { try? fm.removeItem(at: stage) }
+            do {
+                try fm.createDirectory(at: stage, withIntermediateDirectories: true)
+                var received = 0
+                for (slot, asset) in item.files {
+                    let offset = received
+                    let bytes = try await Self.fetch(
+                        endpoint.appending(path: "files/" + asset.sha256), limit: asset.size
+                    ) { [weak self] count in
+                        Task { @MainActor in
+                            if self?.progress[id] != nil {
+                                self?.progress[id] = (Double(offset) + count) / Double(item.size)
+                            }
+                        }
+                    }
+                    try Task.checkCancellation()
+                    try await Task.detached {
+                        try asset.check(bytes); try bytes.write(to: stage.appending(path: slot + ".png"))
+                    }.value
+                    received += bytes.count
+                    progress[id] = Double(received) / Double(item.size)
+                }
+                try Task.checkCancellation()
+                let dest = folder.appending(path: String(item.version))
+                let previous = installed[id]
+                guard item.version > (previous?.version ?? 0) else { throw URLError(.badServerResponse) }
+                if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+                try fm.moveItem(at: stage, to: dest)
+                do { try signed.write(to: folder.appending(path: "current.json"), options: .atomic) } catch {
+                    try? fm.removeItem(at: dest); throw error
+                }
+                installed[id] = item
+                if let previous { try? fm.removeItem(at: folder.appending(path: String(previous.version))) }
+            } catch { if !Task.isCancelled { notice = "安装失败，请检查网络或磁盘空间后重试。" } }
+        }
+    }
+    func remove(_ id: String) throws {
+        guard fixtures == nil, jobs[id] == nil, installed[id] != nil else { return }
+        try FileManager.default.removeItem(at: root.appending(path: id))
+        installed[id] = nil
+    }
+}

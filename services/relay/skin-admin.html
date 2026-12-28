@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>皮肤管理 · LongRun</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f4f1;color:#212422;font:14px/1.55 system-ui,sans-serif}
+main,header,footer,.row{display:flex;align-items:center;gap:12px}header,footer{padding:18px 3vw}
+header b{font-size:19px;letter-spacing:-.6px}small,label,footer,aside p{color:#686c69;font-size:13px}
+button,input,select{font:inherit;color:inherit;border:0;background:white;padding:10px 14px;border-radius:11px;min-width:0}
+button{cursor:pointer;font-weight:550}button:hover,button.selected{background:#e7e9e5}button:disabled{opacity:.45;cursor:default}
+button.primary{background:#202421;color:white}button.primary:hover{background:#424743}
+.grow{flex:1}h1,h2{font-size:21px;margin:0 0 18px}main{align-items:flex-start;padding:18px 3vw;gap:2.5vw}
+aside{width:165px}aside button,nav button{background:none;text-align:left;width:100%;margin-bottom:5px}
+nav{width:32%;max-width:405px}nav input{width:100%;margin-bottom:14px}
+nav img{width:30%;border-radius:7px;aspect-ratio:16/9;object-fit:cover}
+nav span{display:grid;overflow-wrap:anywhere}article,#login{background:white;padding:clamp(18px,2vw,32px);border-radius:21px;flex:1;min-width:0}
+article input,article select,#login input{display:block;background:#f4f5f3;color:#212422;width:100%;margin:6px 0 16px;font-size:14px}
+label{display:block;flex:1;min-width:0}#poster{width:100%;max-height:290px;object-fit:contain;background:#f5f5f4;border-radius:12px;margin:8px 0 18px}
+#login{max-width:390px;margin:18vh auto 0}#login button{width:100%}
+#controls{flex-wrap:wrap}#slots{display:grid;grid-template-columns:repeat(auto-fit,minmax(186px,1fr));gap:0 14px}
+footer{position:sticky;bottom:0;background:#f4f4f1f5;min-height:52px}#notice{margin:auto} [hidden]{display:none!important}
+@media(max-width:880px){main{display:block}aside,nav{width:100%;max-width:none}aside button{width:auto}nav{max-height:300px;overflow:auto;margin-bottom:14px}nav img{width:76px}}
+</style>
+<header><b>LongRun</b><small class="grow">管理后台</small><button id="logout" hidden>退出</button></header>
+<form id="login"><h1>登录管理后台</h1><label>管理令牌<input type="password" id="token" required autocomplete="off"></label><button class="primary">进入工作台</button></form>
+<main hidden>
+<aside><p>市场</p><div id="filters"></div><p>操作</p><button id="add">＋ 新建皮肤</button><button id="refresh">刷新目录</button></aside>
+<nav><h1>启动皮肤</h1><input id="search" type="search" placeholder="搜索名称、版本说明或 ID"><div id="list"></div></nav>
+<article>
+<div class="row"><h2 class="grow" id="heading"></h2><select id="history" aria-label="历史版本"></select></div>
+<img id="poster" hidden alt="皮肤封面">
+<form id="edit">
+<div class="row"><label>皮肤 ID<input id="ident" required maxlength="48" pattern="[A-Za-z][A-Za-z0-9_\-]{0,47}"></label><label>渲染模板<select id="template"></select></label></div>
+<div class="row"><label>显示名称<input id="title" required maxlength="24"></label><label>版本说明<input id="edition" required maxlength="24"></label></div>
+<p><small>上传 8 位 RGB / RGBA 非交错 PNG。封面限 2 MB，单张素材限 12 MB。留空沿用当前版本。</small></p>
+<div id="slots"></div>
+<div class="row" id="controls"><button class="primary">保存为新草稿</button><button type="button" id="publish">上架</button><button type="button" id="hide">下架</button></div>
+</form>
+</article>
+</main>
+<footer role="status"><span id="notice"></span></footer>
+<script>
+const $=s=>document.querySelector(s)
+const base=location.pathname.replace(/\/admin\/?$/,'/')
+let token='',state,id='',filter=0,version=0,busy=false
+const urls=new Set()
+function clearImages(){for(const url of urls) URL.revokeObjectURL(url);urls.clear()}
+async function api(route,body){
+  const r=await fetch(base+route,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token},body})
+  if(!r.ok)throw Error(r.status===401?'管理令牌无效':'操作失败，请检查图片格式、大小和版本，或刷新目录。')
+  return route.startsWith('files/')?r.blob():r.json()
+}
+async function run(fn){
+  if(busy)return
+  busy=true;$('main').inert=true;$('#notice').textContent='正在处理…'
+  try{await fn();$('#notice').textContent='已同步 · '+Object.keys(state.records).length+' 款皮肤'}
+  catch(e){$('#notice').textContent=e.message}
+  finally{busy=false;$('main').inert=false}
+}
+function preview(img,blob){
+  const url=URL.createObjectURL(blob);urls.add(url);img.src=url;img.hidden=false
+}
+async function showImage(img,hash){
+  img.dataset.hash=hash
+  try{const data=await api('files/'+hash);if(img.isConnected&&img.dataset.hash===hash)preview(img,data)}
+  catch{img.alt='封面不可用'}
+}
+function list(){
+  clearImages()
+  const entries=Object.entries(state.records)
+  const match=([,r],i)=>i===0||(i===1?r.live>0:i===2?r.live<r.versions.length:!r.live)
+  $('#filters').replaceChildren(...['全部皮肤','已上架','待发布','未上架'].map((name,i)=>{
+    const b=document.createElement('button');b.textContent=name+' · '+entries.filter(e=>match(e,i)).length
+    b.classList.toggle('selected',filter===i);b.onclick=()=>{filter=i;list();detail()};return b
+  }))
+  $('#list').replaceChildren()
+  for(const [key,r] of entries){
+    const v=r.versions.at(-1)
+    if(!match([key,r],filter)||![key,v.name,v.edition].join(' ').toLowerCase().includes($('#search').value.toLowerCase()))continue
+    const b=document.createElement('button');b.className='row'+(key===id?' selected':'')
+    const img=new Image(),span=document.createElement('span'),note=document.createElement('small')
+    span.textContent=v.name;note.textContent=(r.live?'已上架 v'+r.live:'未上架')+(v.version>r.live?' · 最新 v'+v.version:'')
+    span.append(note);b.append(img,span);b.onclick=()=>select(key);$('#list').append(b);showImage(img,v.files.cover.sha256)
+  }
+}
+function select(key){
+  id=key;version=state.records[id]?.versions.length||0;list();detail()
+}
+function detail(){
+  const r=state.records[id],v=r?.versions[version-1]
+  $('#heading').textContent=v?.name||'新建皮肤'
+  $('#history').hidden=!v
+  $('#history').replaceChildren(...(r?.versions||[]).map(x=>new Option('v'+x.version+(x.version===r.live?' · 已上架':''),x.version)))
+  $('#history').value=version
+  $('#ident').value=id;$('#ident').disabled=$('#template').disabled=!!v
+  $('#title').value=v?.name||'';$('#edition').value=v?.edition||''
+  $('#template').replaceChildren(...Object.keys(state.slots).map(t=>new Option(t,t)))
+  if(v)$('#template').value=v.template
+  $('#poster').hidden=true;$('#poster').dataset.hash=''
+  if(v)showImage($('#poster'),v.files.cover.sha256)
+  $('#publish').hidden=!v||version===r.live;$('#publish').textContent=version<r?.versions.length?'重新发布此版本':'发布上架'
+  $('#hide').hidden=!r?.live
+  slots()
+}
+function slots(){
+  $('#slots').replaceChildren(...state.slots[$('#template').value].map(k=>{
+    const label=document.createElement('label'),f=document.createElement('input')
+    label.textContent=k==='cover'?'封面':k;f.type='file';f.accept='image/png';f.name=k;f.required=!id
+    if(k==='cover')f.onchange=()=>{if(f.files.length){$('#poster').dataset.hash='';preview($('#poster'),f.files[0])}}
+    label.append(f);return label
+  }))
+}
+async function save(change){
+  const r=state.records[id]
+  state=await api('manage',JSON.stringify({id,base:r?.versions.length||0,live:r?.live||0,...change}))
+  filter=0;select(change.id||id)
+}
+$('#edit').onsubmit=e=>{e.preventDefault();run(async()=>{
+  const files={...state.records[id]?.versions[version-1].files}
+  for(const input of document.querySelectorAll('#slots input')){
+    const file=input.files[0];if(file)files[input.name]=await api('upload',file)
+  }
+  await save({action:'draft',id:$('#ident').value,template:$('#template').value,name:$('#title').value,edition:$('#edition').value,files})
+})}
+function publish(n){
+  if(confirm(n?'发布已保存的 v'+n+'？未保存的编辑不会被发布。':'下架此皮肤？已安装用户仍可离线使用。'))run(()=>save({action:'publish',version:n}))
+}
+$('#publish').onclick=()=>publish(version);$('#hide').onclick=()=>publish(0)
+$('#template').onchange=slots;$('#history').onchange=e=>{version=Number(e.target.value);detail()}
+$('#search').oninput=list;$('#add').onclick=()=>select('')
+$('#logout').onclick=()=>location.reload()
+function load(){run(async()=>{
+  state=await api('manage');$('#login').hidden=true;$('main').hidden=$('#logout').hidden=false
+  select(id||Object.keys(state.records)[0]||'')
+})}
+$('#refresh').onclick=load
+$('#login').onsubmit=e=>{e.preventDefault();token=$('#token').value.trim();$('#token').value='';load()}
+</script>
+</html>

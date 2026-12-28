@@ -1,0 +1,382 @@
+#include <metal_stdlib>
+using namespace metal;
+
+vertex float4 vertexMain(uint i [[vertex_id]]) {
+    return float4(i == 1 ? 3. : -1., i == 2 ? 3. : -1., 0, 1);
+}
+
+constexpr sampler linearClamp(coord::normalized, filter::linear, address::clamp_to_edge);
+constant float3 pearl = float3(.99, .982, 1.);
+constant float3 violet = float3(.39, .24, .62);
+constant float3 silver = float3(.63, .80, 1.);
+constant float3 black = float3(.004, .006, .021);
+float sq(float x) { return x*x; }
+float glow(float x) { return exp(-x*x); }
+float2 rotate2(float2 p, float a) {
+    return float2(p.x*cos(a)-p.y*sin(a), p.y*cos(a)+p.x*sin(a));
+}
+float rand2(float2 p) {
+    float3 q = fract(p.xyx * float3(.1031, .1030, .0973));
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y)*q.z);
+}
+float noise2(float2 p) {
+    float2 i = floor(p), f = fract(p);
+    f = f*f*(3.-2.*f);
+    return mix(mix(rand2(i),rand2(i+float2(1,0)),f.x),
+               mix(rand2(i+float2(0,1)),rand2(i+1.),f.x),f.y);
+}
+float star(float2 p, float radius) {
+    float2 q = abs(p)/radius;
+    return exp(-2.6*length(q)) + 1.12*exp(-q.x*q.y*97.-1.8*length(q));
+}
+float diamond(float2 p, float radius) {
+    float2 q = sqrt(abs(p)/radius);
+    return 1.-smoothstep(.94,1.06,q.x+q.y);
+}
+
+// Filter fine serifs over the area covered by one display pixel.
+float coverage(texture2d<float> type, float2 at, float footprint) {
+    float value = 0.;
+    for (int y=-1; y<=1; y++)
+        for (int x=-1; x<=1; x++)
+            value += type.sample(linearClamp,(at+float2(x,y)*(footprint/3.))/float2(1536,768)).r;
+    return value/9.;
+}
+
+// Ink and silver lettering occupy the same depth as the celestial dial.
+float3 title(float3 c, texture2d<float> type, float2 p, float t, bool night) {
+    float footprint = dfdx(p.x)*1536.;
+    float show = smoothstep(.0,.36,t);
+    float line = smoothstep(.20,.5,t);
+    float3 ink = night ? silver : violet;
+    float3 paper = night ? pearl : float3(.061,.035,.098);
+    float2 f = p;
+    f.y -= .053*sq(1.-show);
+    float wave = glow((f.x+.26-.65*t+.18*f.y)*6.);
+    float2 a = f*1536.+float2(768,224);
+    if (abs(f.x)<.5 && a.y>0. && a.y<448.) {
+        float m = coverage(type,a,footprint);
+        float3 tint = mix(paper, ink, .89*smoothstep(.04,.32,f.x)+.24*wave);
+        c = mix(c, tint+wave*float3(.21,.18,.22), m*show);
+    }
+    float2 sub = float2(p.x,p.y-.256-.044*sq(1.-line))*1536.;
+    if (abs(sub.y)<80. && abs(p.x)<.5) {
+        sub += float2(768,night ? 688 : 528);
+        c = mix(c,paper,coverage(type,sub,footprint)*line);
+    }
+    float2 dial = p+float2(0,.265);
+    float r = length(dial);
+    float angle = .72*t;
+    float2 sat = dial-.067*float2(cos(angle),sin(angle));
+    float rule = glow(dial.y*850.)*smoothstep(.082,.108,abs(dial.x))*(1.-smoothstep(.13,.31*show+.14,abs(dial.x)));
+    float rings = glow((r-.067)*650.)*.7 + glow((r-.056)*720.)*.36;
+    float crescent = smoothstep(.045,.047,length(dial-float2(.024,-.009))) * (1.-smoothstep(.045,.047,r));
+    float symbol = night ? crescent+diamond(dial-float2(.025,-.009),.025) : diamond(dial,.058);
+    c = mix(c,ink,show*saturate(.74*rule+rings+symbol+glow(length(sat)*145.)+.85*diamond(float2(abs(dial.x)-.113,dial.y),.014)));
+    c += (night ? silver : violet)*.32*star(sat,.038)*show;
+    return c;
+}
+
+float3 sparkles(float2 p, float t) {
+    float3 light = 0.;
+    for (int j=0; j<3; j++) {
+        float2 a = p*(6.+j*6.)+float2(-.26,.34)*(j+1.)*t;
+        float2 id = floor(a);
+        float seed = rand2(id);
+        float2 b = fract(a)-.18-.64*float2(rand2(id+6.),rand2(id+12.));
+        float power = sq(sq(sin(37.*seed + t*(1.3+seed*2.))));
+        light += mix(float3(.46,.56,1.),pearl,seed)*power*(seed>.91 ? star(b,.18) : glow(length(b)*44.));
+    }
+    return light;
+}
+
+// Layers of tumbling wisteria petals catch the light on alternate sides.
+float3 petals(float3 c, float2 p, float t) {
+    for (int i=0; i<3; i++) {
+        float scale = 3.+2.*i;
+        float2 a = p*scale - float2(.81,.59)*t;
+        float2 id = floor(a);
+        float seed = rand2(id+12.6*i);
+        if (seed<.67) continue;
+        float spin = t*(2.5+seed*3.)+seed*62.;
+        float2 v = fract(a)-.5-.24*float2(sin(spin*.51), cos(spin*.33));
+        v = rotate2(v,.46*sin(spin*.82)+.97*cos(seed*231.));
+        v.y /= (.19+.73*abs(sin(spin)));
+        v.y += 3.*sq(v.x);
+        float d = length(v*float2(1.,2.09))/(.042+.076*seed);
+        float shade = .54+.31*sin(spin)+2.*v.y;
+        float3 petal = mix(float3(.50,.26,.87),float3(1.,.93,1.),shade);
+        petal += .17*glow((d-.78)*8.);
+        c = mix(c,petal,(1.-smoothstep(.66, i==0 ? 1.36 : 1.,d))*(i==0 ? .57 : .76));
+    }
+    return c;
+}
+
+// The two views in the vertical print move on different planes. Coordinates
+// inside the illustrations are in source pixels, independent of window size.
+float3 daylight(texture2d<float> art, texture2d<float> type, float2 uv, float aspect, float t, bool tall) {
+    float2 p = uv*float2(aspect,1.);
+    float entrance = sq(1.-smoothstep(-.08,.62,t));
+    float approach = .047*t+.055*smoothstep(1.46,2.14,t);
+    float3 c = pearl - float3(.052,.068,.006)*sq(uv.y);
+    float3 ink = float3(.083,.048,.131);
+    float paper = smoothstep(.0,.32,uv.x);
+
+    // Glass, the slanted black stripe, and a flowering bough on the title page.
+    if (!tall && uv.x<.51) {
+        float2 b = p*max(681.,955./aspect);
+        b.x += 9.*sin(.014*b.y+t*2.4)*smoothstep(0.,215.,b.y)+16.*entrance;
+        b.y += 7.*sin(.02*b.x+t*2.2);
+        float flowers = (1.-smoothstep(168.,194.,b.x))*(1.-smoothstep(156.,225.,b.y));
+        c = mix(c,art.sample(linearClamp,b/float2(852,1846)).rgb,flowers);
+        float v = p.y-.61*p.x;
+        float trim = v-.728-.044*entrance;
+        if (trim>0.) {
+            float2 floorUV = float2(p.x*705.+8.*t,1518.+(p.y-.73)*912.);
+            floorUV.x += sin(p.y*215.+6.*t)*1.4;
+            c = art.sample(linearClamp,floorUV/float2(852,1846)).rgb;
+        }
+        c = mix(c,ink,smoothstep(-.026,-.024,trim)*(1.-smoothstep(.014,.016,trim)));
+        c = mix(c,violet,.56*glow((trim+.042)*940.));
+        float2 q = p-float2(.01,.38);
+        float r = length(q);
+        c = mix(c,violet,.57*smoothstep(.61,.69,p.y)*glow((r-.431)*1260.));
+        c = mix(c,ink,diamond(q-.431*float2(cos(1.16-.11*t),sin(1.16-.11*t)),.033));
+    }
+    // Profile — the horn, wisps and hanging earring move with a slight delay.
+    float size = min(618.,1080./aspect)*(1.-approach);
+    float2 a = tall ? (uv-float2(.56,.345))*float2(554.,554./aspect)*(1.-.53*approach)+float2(589,384)
+                    : (p-float2(aspect,.45))*size+float2(845.-43.*entrance-9.*t,390.+9.*sin(2.*t));
+    float cut = a.x - 334. - .18*(a.y-446.);
+    float edge = min(cut, min(848.-a.x,a.y));
+    if (edge>0. && (!tall || uv.y<.78)) {
+        float2 q = a;
+        float hair = smoothstep(25.,126.,abs(a.x-587.))*smoothstep(325.,501.,a.y);
+        q.x += hair*(5.*sin(t*4.-q.y*.018)+3.9*sin(t*3.1+.019*q.x));
+        q.x += glow((a.x-455.)/38.)*smoothstep(425.,585.,a.y)*6.*sin(5.*t);
+        q.y += 4.*glow((a.y-144.)/78.)*sin(a.x*.027+t*3.5);
+        float2 iris = q-float2(611,390);
+        bool nearEye = q.x<654.;
+        float2 lid = rotate2(nearEye ? iris : q-float2(683,374),.39);
+        float blink = glow((t-.63)*16.)*glow(lid.x/(nearEye ? 23. : 9.));
+        q.y -= 18.*blink*glow((lid.y+3.)/13.);
+        q.x += 3.2*glow(length(iris)/17.)*sin(3.*t);
+        float3 portrait = art.sample(linearClamp,q/float2(852,1846)).rgb;
+        float sheen = glow((q.x+q.y*.39-225.-t*475.)/69.);
+        portrait += float3(.044,.053,.09)*sheen*(1.-.72*portrait.r);
+        portrait += float3(.97,.59,1.)*(.14+.30*glow((t-.89)*7.))*star(iris+float2(5,7),22.)*(1.-blink);
+        portrait += float3(1.,.81,.56)*glow((t-1.18)*4.)*star(q-float2(460,579),46.);
+        portrait += pearl*star(q-float2(624,143),29.)*(.69+.56*sin(4.*t));
+        c = mix(c,portrait,tall ? smoothstep(0.,42.,edge)*(1.-smoothstep(.54,.73,uv.y)) : 1.);
+    }
+    if (!tall) {
+        c = mix(c,ink,glow((cut+8.)*.19));
+        c = mix(c,violet,.63*glow((cut+20.)*.9));
+        // Second portrait in an arched window. The water and the pendant
+        // inside it keep moving as the arch settles.
+        float radius = min(aspect*.134,.278);
+        float2 v = p-float2(.444*aspect,.111+radius+.15*entrance);
+        float dist = length(float2(v.x,min(v.y,0.)))-radius;
+        if (dist<.019) {
+            float2 b = (v+float2(0,radius))*(1310.-53.*t)+float2(401.+9.*sin(t*2.3),549.);
+            float sway = smoothstep(697.,960.,b.y)*glow((b.y-1055.)/358.);
+            b.x += sway*12.*sin(.017*b.y-t*4.3);
+            b.y += 8.*sin(3.1*t)*glow((b.y-799.)/213.);
+            b.y += smoothstep(1556.,1622.,b.y)*sin(.11*b.y+5.*t)*4.;
+            float3 inner = art.sample(linearClamp,b/float2(852,1846)).rgb;
+            inner += pearl*.68*star(b-float2(445,683),34.)*glow((t-.64)*5.);
+            inner += float3(.51,.37,.65)*star(b-float2(556,1011),72.)*glow((t-1.08)*4.);
+            c = mix(c,ink,1.-smoothstep(.012,.014,dist));
+            c = mix(c,pearl,glow((dist-.006)*980.));
+            c = mix(c,inner,1.-smoothstep(-.002,0.,dist));
+        }
+        c = mix(c,violet,.68*glow((dist-.027)*1420.));
+        float s = .85*t-.69;
+        float2 orbit = v-float2(sin(s),-cos(s))*(radius+.027);
+        c += pearl*star(orbit,.049);
+        c = mix(c,violet,diamond(orbit,.019));
+    }
+    c += .56*sparkles(p,t)*paper;
+    c += float3(.072,.052,.06)*glow((uv.x+.28*uv.y-.88*t)*6.)*(1.-.66*c.r);
+    c = mix(c,pearl,.65*entrance);
+    c = petals(c,p,t);
+    float2 titleOrigin = tall ? float2(.5,.805) : float2(.152,.457);
+    float span = tall ? min(.55,.69*aspect) : min(.55,.274*aspect);
+    return title(c,type,(uv-titleOrigin)*float2(aspect,1.)/span,t,false);
+}
+
+// Midnight. Fine points of light refract along the moving water surface.
+float3 ocean(float2 p, float t) {
+    float depth = 1.-p.y;
+    float3 c = black+float3(.016,.057,.132)*sq(depth);
+    float shaft = p.x+.36*p.y;
+    float caustic = noise2(float2(shaft*6.,t*.28))+.28*noise2(float2(shaft*47.,t*.48));
+    c += float3(.025,.095,.226)*glow((shaft-.78)*2.9)*sq(caustic)*depth;
+    // Three strands of reflected moonlight low in the water.
+    for (int i=0;i<3;i++) {
+        float y = .81+.095*sin(p.x*4.+t*.97+.36*i)+.054*sin(p.x*7.1-t*.86+.28*i);
+        float d = p.y-y-.023*i;
+        float shine = .42+.36*sin(t*2.+i+p.x*7.);
+        c += float3(.23,.49,.96)*shine*(glow(d*638.)*.46+glow(d*115.)*.14+glow(d*16.)*.17);
+    }
+    for (int i=0;i<2;i++) {
+        float2 a = p*(4.+5.*i)+float2(-.06,.42)*t;
+        float2 id = floor(a);
+        float seed = rand2(id+4.);
+        if (seed<.66) continue;
+        float2 v = fract(a)-.5-float2(.21*sin(t*2.+seed*37.),.2*cos(seed*76.));
+        float r = .04+.095*rand2(id+.3);
+        float edge = length(v)-r;
+        float light = glow(length(v+r*float2(.49,.57))*63.);
+        c += silver*(.23+.32*seed)*(light+glow(edge*115.)*(.27+2.*abs(v.y))+glow(edge*39.)*.12);
+    }
+    return c;
+}
+
+// The hand slides up independently of the chin. The uncovered area between
+// the fingertip and the smile takes its skin tone from the adjacent cheek.
+float3 shush(texture2d<float> art, float2 q, float lift) {
+    float travel = max(0.,(1.-lift)*45.);
+    float2 d = q-float2(500.,505.);
+    float3 base = art.sample(linearClamp,q/1080.).rgb;
+    if (travel < .01 || d.y < -9. || d.y>393. || abs(d.x)>220.) return base;
+    float influence = (1.-smoothstep(45.,197.,d.y)*.84)*(1.-smoothstep(170.,359.,d.y));
+    float2 hand = q+float2(.15,-1.)*travel*influence;
+    float2 tip = hand-float2(500.,505.);
+    if (d.y<105. && abs(d.x)<55.) {
+        float3 l = art.sample(linearClamp,float2(450.,q.y)/1080.).rgb;
+        float3 r = art.sample(linearClamp,float2(551.,q.y)/1080.).rgb;
+        float3 skin = mix(l,r,saturate((d.x+50.)/101.));
+        float mouth = glow((d.y+.44*d.x+1.1)/1.02)*smoothstep(-28.,-24.,d.x);
+        skin = mix(skin,float3(.33,.107,.168),mouth*.75);
+        float patch = smoothstep(-8.,-2.,d.y)*(1.-smoothstep(80.,105.,d.y))*(1.-smoothstep(24.,45.,abs(d.x-5.)));
+        base = mix(base,skin,patch*smoothstep(0.,4.,travel));
+    }
+    float width = 5.+smoothstep(0.,24.,tip.y)*24.+smoothstep(96.,193.,tip.y)*37.;
+    float feather = 3.+smoothstep(17.,55.,tip.y)*73.;
+    float center = .32*max(0.,tip.y-54.);
+    float blend = smoothstep(-2.,.2,tip.y)*(1.-smoothstep(width,width+feather,abs(tip.x+center)));
+    blend *= 1.-smoothstep(165.,214.,abs(d.x));
+    if (d.y>=105.) return art.sample(linearClamp,mix(q,hand,blend)/1080.).rgb;
+    return mix(base,art.sample(linearClamp,hand/1080.).rgb,blend);
+}
+
+float3 midnight(texture2d<float> art, texture2d<float> type, float2 uv, float aspect, float t, bool tall) {
+    float2 screen = uv*float2(aspect,1.);
+    float lift = smoothstep(.28,.89,t)+.062*glow((t-.91)*13.);
+    float wake = smoothstep(.015,.54,t);
+    float relax = sin(t*3.8-.35);
+    float2 center = tall ? float2(.50,.316) : float2(.668,.404);
+    float scale = tall ? 1025./aspect : min(1082.,1870./aspect);
+    float2 p = (uv-center)*float2(aspect,1.)*scale*(1.-.062*wake-.033*t);
+    float2 q = p+float2(504.,424.);
+    float head = 1.-smoothstep(627.,824.,q.y);
+    q.y += head*(5.*relax-38.*(1.-wake))+5.*sin(t*2.48);
+    q = float2(510,571)+rotate2(q-float2(510,571),head*(.095*(1.-wake)-.037*relax));
+    // Ear flick, moving ribbons and trailing blue locks.
+    float flick = glow((t-.72)*10.)-.56*glow((t-.87)*11.);
+    q.y += smoothstep(773.,1060.,q.x)*glow((q.y-345.)/125.)*(30.*flick+6.*relax);
+    q.x += smoothstep(174.,384.,abs(q.x-509.))*smoothstep(402.,723.,q.y)
+         *(13.*sin(4.1*t-.011*q.y)+9.*sin(2.8*t+.018*q.x));
+    q.y += 8.*sin(4.8*t+.009*q.x)*glow(length(q-float2(850,205))/112.);
+    q.x += 6.*sin(t*4.2)*glow(length(q-float2(464,365))/105.);
+
+    bool left = q.x<500.;
+    float2 eye = left ? float2(371,481) : float2(633,371);
+    float2 local = rotate2(q-eye,left ? .46 : .37);
+    float closed = .82*(1.-smoothstep(.035,.435,t))+.22*glow((t-1.04)*9.);
+    float lid = 1.-smoothstep(49.,90.,abs(local.x));
+    float lower = 26.+.0007*sq(local.x);
+    float upper = -29.+.0037*sq(local.x);
+    float dy = (lower-upper)*lid*closed;
+    float y = local.y>upper+dy ? min(1.,(lower-local.y)/max(3.,lower-upper-dy))
+                                : smoothstep(upper-39.,upper+dy,local.y);
+    q -= rotate2(float2(0.,dy*saturate(y)),left ? -.46 : -.37);
+    float2 iris = left ? float2(395,478) : float2(617,385);
+    q.x += glow(length(q-iris)/39.)*(7.*(1.-smoothstep(.34,.56,t))+1.3*sin(3.6*t));
+    q.y += 5.*glow(length(q-float2(567,475))/25.)*lift;
+    float3 color = shush(art,q,lift);
+
+    float2 glint = q-(left ? float2(391,459) : float2(612,367));
+    float gaze = glow(length(q-iris)/48.)*(1.-closed);
+    float twinkle = glow((t-(left ? .43 : .33))*8.)+.33*glow((t-1.31)*9.);
+    color += float3(.014,.15,.31)*gaze*(.67+twinkle);
+    float2 gem = q-float2(605,696);
+    color += float3(.46,.76,1.)*star(gem,.1+47.*glow((t-1.14)*4.5));
+    float2 doodle = q-float2(968.,174.);
+    color += silver*star(doodle+float2(12,32),43.)*glow((t-.83)*9.);
+    float2 heart = q-float2(1027.,436.);
+    float beat = glow((t-1.06)*11.);
+    color = mix(color,black,(1.-smoothstep(.79,.94,t))*glow(length(heart)/43.));
+    color += float3(.96,.49,.87)*star(heart+float2(11,-19),31.)*beat;
+
+    // A narrow strip of cold light catches the eyes, then fans out over the face.
+    float sweep = .41*q.x+q.y-636.;
+    float beams = glow(sweep/(22.+417.*wake));
+    float rise = smoothstep(.079,.535,t-.00034*abs(sweep));
+    color *= saturate(.025+beams*.77*wake+rise);
+    color += silver*(.13*beams*glow((t-.31)*7.)+star(glint,38.)*(.23+1.16*twinkle+.48*glow((t-.19)*15.))*(1.-closed));
+    color += float3(.05,.17,.36)*glow((q.x+q.y*.27-647.-355.*t)/112.)*smoothstep(683.,847.,q.x);
+
+    float3 c = ocean(screen-float2(0,tall ? .154 : 0.),t);
+    float fade = smoothstep(1.,169.,q.x)*(1.-smoothstep(1046.,1080.,q.x));
+    fade *= smoothstep(0.,46.,q.y)*(1.-smoothstep(931.,1078.,q.y));
+    if (tall) fade *= 1.-smoothstep(.50,.753,uv.y);
+    c = mix(c*(.28+.72*wake),color,fade);
+    float2 origin = tall ? float2(.5,.806) : float2(.184,.465);
+    float span = tall ? min(.55,.69*aspect) : min(.675,.318*aspect);
+    float2 k = (uv-origin)*float2(aspect,1.)/span;
+    c += sparkles(screen,t)*(.14+.53*smoothstep(.17,.49,length(p*.001)))*wake;
+    c *= 1.-.66*glow(length(k*float2(1.9,2.6)));
+    return title(c,type,k,t-.26,true);
+}
+
+// A turbulent front curls in from the perimeter, closing on the purple eye.
+// The broad flow advects the finer veins, so the fine edges move with the ink.
+float3 eclipseInk(float3 day, float2 uv, float2 focus, float t, float aspect) {
+    float2 v = (uv-focus)*float2(1.,1.29);
+    float r = length(v);
+    float radius = (2.105-t)*1.29;
+    float2 p = rotate2(v,.77*t-.86*log(.12+r))*3.9;
+    float2 flow = float2(noise2(p+.41*t),noise2(p+17.-.38*t))-.5;
+    p += 1.55*flow;
+    float n = noise2(p);
+    p += float2(n,-n)*.93;
+    float veins = noise2(p*2.7)+.39*noise2(p*6.2)+.17*noise2(p*16.);
+    float f = .55*(n-.5)+.26*(veins-.78)+.046*noise2(p*31.);
+    float d = r-radius+smoothstep(.0,.42,r)*f;
+    float aa = min(.053,.4*fwidth(d));
+    float feather = glow((d+.026)*32.);
+    float3 lavender = float3(.59,.37,.93);
+    float3 shadow = mix(black,float3(.079,.049,.163),glow((d-.085)*8.)*veins);
+    shadow += (violet*.42+silver*.16)*glow((d-.026)*126.);
+    shadow += lavender*.5*glow((d-.077)*380.)*n;
+    float3 c = day*(1.-.57*feather);
+    c += lavender*glow((d+.026)*148.);
+    c = mix(c,shadow,smoothstep(-.014-aa,.009+aa,d));
+    c += float3(.97,.74,1.)*glow((d+.006)/(.003+aa))*(.003/(.003+aa));
+    float2 eye = (uv-focus)*float2(aspect,1.);
+    c += lavender*star(eye,.113)*glow((t-2.025)*17.);
+    return mix(c,black,smoothstep(2.04,2.126,t));
+}
+
+fragment float4 eclipse(float4 pos [[position]],constant float4 &u [[buffer(0)]],
+                        texture2d<float> art [[texture(0)]],texture2d<float> type [[texture(1)]],
+                        texture2d<float> portrait [[texture(2)]]) {
+    float t = u.z, aspect = u.x/u.y;
+    bool tall = aspect<1.25;
+    float2 uv = pos.xy/u.xy;
+    float3 c;
+    if (t<2.126) {
+        c = daylight(art,type,uv,aspect,t,tall);
+        if (t>1.0) {
+            float2 focus = tall ? float2(.602,.355) : float2(1.-254./min(618.*aspect,1080.),.465);
+            c = eclipseInk(c,uv,focus,t,aspect);
+        }
+    } else {
+        c = midnight(portrait,type,uv,aspect,t-2.126,tall);
+        c = mix(black,c,smoothstep(2.126,2.285,t));
+    }
+    return float4(c+.012*(rand2(pos.xy)-.5),1.);
+}

@@ -39,7 +39,7 @@ fi
 mkdir -p "$scratch/home/Library/Application Support"
 function run_preview_check() {
     env -i HOME="$scratch/home" CFFIXED_USER_HOME="$scratch/home" TMPDIR="$TMPDIR" LANG=en_US.UTF-8 \
-        PATH=/usr/bin:/bin:/usr/sbin:/sbin "$main" "$@"
+        LONGRUN_SKIN_FIXTURES="$PWD/services/relay/skins" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$main" "$@"
 }
 run_preview_check --self-check
 if ! run_preview_check --render "$scratch/render" > "$scratch/frame-sizes.txt"; then
@@ -52,7 +52,10 @@ for scene in empty overview accounts groups members login compactLogin stopGuard
     accountTip poolTip menu-pinned menu-tip menu-compact menu-long compactScenarios compactActions filterOptions \
     keyImport tokenImport mixedAccounts quotaRefresh compactKey createTask createForAccount emptyTask createAPI addMember \
     move choose waterfall waiting ringTip compactRings ringLimits apiOnly menu menu-empty compact groupScope attention boardList quotaDetail apiBoard poolFilter \
-    filteredTasks compactBoard compactOverview compactWelcome boardNoPools taskSearch hoverTip dragPool dragAccount compactPool guardActive movedMembers compactMemberList statistics compactStatistics emptyStatistics; do
+    filteredTasks compactBoard compactOverview compactWelcome boardNoPools taskSearch hoverTip dragPool dragAccount compactPool guardActive movedMembers compactMemberList statistics compactStatistics emptyStatistics \
+    crows compactCrows \
+    meadow compactMeadow daisy compactDaisy \
+    skins compactSkins dragonDetail compactDragonDetail smash compactSmash eclipse compactEclipse eyes compactEyes limitless compactLimitless; do
     for mode in light dark; do
         file="$scratch/render/$scene-$mode.png"
         test -s "$file"

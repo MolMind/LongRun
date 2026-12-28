@@ -1,0 +1,189 @@
+#include <metal_stdlib>
+using namespace metal;
+
+vertex float4 vertexMain(uint i [[vertex_id]]) {
+    return float4(i == 1 ? 3. : -1., i == 2 ? 3. : -1., 0, 1);
+}
+constexpr sampler linearClamp(coord::normalized,filter::linear,address::clamp_to_edge);
+constant float3 cocoa = float3(.255,.109,.094);
+constant float3 orange = float3(1.,.483,.115);
+constant float3 red = float3(.967,.178,.132);
+constant float3 cream = float3(1.,.983,.91);
+
+float2 rotate(float2 p, float a) {
+    return float2(cos(a)*p.x-sin(a)*p.y, sin(a)*p.x+cos(a)*p.y);
+}
+float seed(float2 p) {
+    float3 q = fract(p.xyx*float3(.1031,.103,.0973));
+    q += dot(q, q.yzx+33.33);
+    return fract((q.x+q.y)*q.z);
+}
+float bell(float x) { return exp(-x*x); }
+float solid(float distance, float edge) { return 1.-smoothstep(-edge,edge,distance); }
+float star(float2 p, float size) {
+    p = sqrt(abs(p)/size);
+    return solid(p.x+p.y-1.,.072);
+}
+
+// Concentric brass orbits turn behind the reader. Printed rays take over on impact.
+float3 paper(float2 q, float2 p, float2 uv, float t, bool stop, float px) {
+    float r = length(q);
+    float angle = atan2(q.y,q.x);
+    float3 accent = stop ? red : orange;
+    float3 c = mix(cream, float3(1.,.869,.654), .68*uv.y);
+    float2 dotUV = fract(rotate(p,.7854)*64.)-.5;
+    float dots = solid(length(dotUV)-.168, .06);
+    c = mix(c,accent,.17*dots*smoothstep(.23,.52,length(uv-.5)));
+    if (!stop) {
+        float2 box = abs(rotate(q,.79+t*.28));
+        float2 other = abs(rotate(box,.7854));
+        float frame = min(abs(max(box.x,box.y)-.359),abs(max(other.x,other.y)-.359));
+        float band = min(abs(r-.489),abs(r-.502));
+        float ring = min(band,frame);
+        c = mix(c, float3(.925,.614,.226), .73*solid(ring-.0018,px));
+        c = mix(c,float3(1.,.79,.382),solid(r-.451,px));
+        c = mix(c,cream,.72*solid(abs(r-.435)-.002,px));
+        float dashes = step(.47,fract(32.*angle/M_PI_F+t));
+        c = mix(c,orange,.6*dashes*solid(abs(r-.469)-.002,px));
+    } else {
+        float kick = bell((t-2.17)*6.);
+        float a = angle + .036*sin(t*4.);
+        float ray = smoothstep(.035,.115,cos(a*22.));
+        c = mix(c,float3(1.,.64,.24),(.62*ray+.26)*(1.-smoothstep(.31+kick*.09,.92,r)));
+        float speed = seed(float2(floor(angle*68.),14.));
+        float streak = smoothstep(.39,.7,r+.1*kick-.16*speed)*step(.86,speed);
+        c = mix(c,orange, .66*streak);
+        c = mix(c,red,solid(r-.447,px)*.88);
+        c = mix(c,cream,solid(abs(r-.435)-.004,px));
+        c = mix(c,float3(1.,.716,.206),solid(r-.42,px));
+        c = mix(c,cream,.53*dots*solid(r-.41,px));
+    }
+    return c;
+}
+
+// The book and paddle poses occupy equal cells. Only the selected cell may be sampled.
+float4 sprite(texture2d<float> art, float2 q, bool stop) {
+    if (any(abs(q)>.499)) return 0.;
+    return art.sample(linearClamp,float2((q.x+.5+float(stop))*.5,q.y+.5));
+}
+
+float3 signature(float3 color, float2 k, float px, float t, bool stop, bool stacked,
+                 texture2d<float> type) {
+    float elapsed = stop ? t-1.97 : t-.035;
+    float pop = smoothstep(0.,.29,elapsed);
+    k.y -= .11*(1.-pop);
+    k = rotate(k, .047 + .095*(1.-pop));
+    k /= 1.+.054*bell((elapsed-.3)*15.);
+    float3 accent = stop ? red : orange;
+    float2 st = float2(k.x+.5,k.y*2.+224./768.);
+    if (abs(k.x)<.5 && abs(k.y)<.145) {
+        float shade = type.sample(linearClamp,st-float2(.006,.029)).r;
+        float text = type.sample(linearClamp,st).r;
+        color = mix(color,accent,shade*pop);
+        color = mix(color,cocoa,text*pop);
+    }
+
+    // A small daisy with hand-drawn rays above the wordmark.
+    if (!stacked && k.y<-.142) {
+        float2 flower = k+float2(0.,.241);
+        float2 z = flower/.067;
+        float r = length(z);
+        float a = atan2(z.y,z.x)+elapsed*.61;
+        float petal = length(float2((r-.6)*2.38,sin(4.*a)*1.35));
+        float3 ink = mix(accent,float3(1.,.71,.075),solid(r-.29,.032));
+        float bloom = solid(min(petal-1.,r-.31),.07);
+        float2 marks = abs(flower);
+        float line = solid(abs(marks.y-.002)-.0034,px)*smoothstep(.092,.107,marks.x)
+            *(1.-smoothstep(.194,.26,marks.x));
+        float glint = star(marks-float2(.285,.0),.033);
+        color = mix(color,ink,pop*max(max(line,glint),bloom));
+    }
+
+    float sub = smoothstep(.16,.39,elapsed);
+    float2 b = k-float2(0.,.243+.048*(1.-sub));
+    if (abs(b.y)<.069 && abs(b.x)<.41) {
+        float2 line = float2(b.x*.79+.5, b.y*1.47 + (stop ? 688. : 528.)/768.);
+        float2 d = float2(.23,.42)*px;
+        float a = .25*(type.sample(linearClamp,line+d).r + type.sample(linearClamp,line-d).r
+            + type.sample(linearClamp,line+float2(d.x,-d.y)).r + type.sample(linearClamp,line+float2(-d.x,d.y)).r);
+        color = mix(color,stop ? float3(.77,.115,.08) : cocoa,a*sub);
+    }
+    float x = abs(b.x);
+    float bar = abs(b.y-.08+.052*b.x*b.x);
+    float underline = solid(bar-(.009-.023*x),px)*solid(x-.309,px)
+        * smoothstep(.0,.08,smoothstep(.32,.61,elapsed)-(.5+b.x*1.36));
+    return mix(color,accent,underline);
+}
+
+float3 paddle(float3 color, float2 v, float px) {
+    float d = length(v);
+    float3 ink = mix(cocoa,float3(1.),solid(d-.936,px));
+    ink = mix(ink,red,solid(d-.83,px));
+    float2 cross = abs(rotate(v,.7854));
+    float2 bar = float2(max(cross.x,cross.y),min(cross.x,cross.y));
+    float mark = length(max(bar-float2(.548,.11),0.))-.061;
+    ink = mix(ink,float3(1.),solid(mark,px));
+    return mix(color,ink,solid(d-1.,px));
+}
+
+fragment float4 daisy(float4 pos [[position]], constant float4 &u [[buffer(0)]],
+                      texture2d<float> art [[texture(0)]], texture2d<float> type [[texture(1)]]) {
+    float2 uv = pos.xy/u.xy;
+    float t = u.z, ratio = u.x/u.y;
+    bool stacked = ratio < 1.23, stop = t >= 1.93;
+    float2 units = float2(ratio,1.);
+    float2 p = uv*units;
+    float height = stacked ? min(.635,ratio*.92) : min(.934,ratio*.584);
+    float2 center = (stacked ? float2(.5,.341) : float2(.714,.505))*units;
+    float2 q = (p-center)/height;
+    float px = 1./u.y;
+    float3 color = paper(q,p,uv,t,stop,px/height);
+    float labelSize = stacked ? min(.757*ratio,.605) : min(.387*ratio,.796);
+    float2 anchor = (stacked ? float2(.5,.777) : float2(.245,.472))*units;
+    float2 k = (p-anchor)/labelSize;
+    float quiet = 1.-smoothstep(.375,.70,length(k*float2(.95,1.06)));
+    color = mix(color,cream,quiet*(stop ? .86 : .32));
+
+    // Star confetti and little crosses move outward on impact.
+    for (int i = 0; i < 12; ++i) {
+        float a = i*(M_PI_F/6.)+.12+.11*t;
+        float size = .023+.018*seed(float2(i,1.))+.007*sin(4.*t+i);
+        float dist = .522+.092*seed(float2(i,2.));
+        if (stop) dist += .099*bell((t-2.22)*6.);
+        float2 v = q-dist*float2(cos(a),sin(a));
+        float mark = star(v,size*1.39);
+        if (stop && i%2 == 0) {
+            float2 x = abs(rotate(v,t*.55+i));
+            mark = solid(length(max(float2(max(x.x,x.y),min(x.x,x.y))-float2(.76,.057)*size,0.))-.207*size,px/height);
+        }
+        color = mix(color,i%3 == 0 ? red : orange,mark*(1.-quiet));
+    }
+
+    // Rigid poses rise, lean and settle, with the shadow cast onto the paper beneath.
+    float enter = smoothstep(0.,.414,t);
+    float spring = bell((t-.45)*12.) + .83*bell((t-2.22)*13.);
+    float gather = smoothstep(1.30,1.68,t)*(1.-smoothstep(1.92,2.09,t));
+    float tilt = .028*sin(4.9*t)+.135*gather+.13*(1.-enter);
+    float size = .947*enter+.035*spring-.09*gather;
+    float2 offset = float2(.033*gather, .388*(1.-enter)+.061*gather-.034*spring+.013*sin(5.*t));
+    float2 local = rotate(q-offset,tilt)/max(.01,size);
+    float4 pose = sprite(art,local,stop);
+    float shadow = sprite(art,local-float2(.014,.023),stop).a;
+    color = mix(color,cocoa,.23*shadow*enter);
+    color = mix(color,pose.rgb,pose.a*enter);
+
+    color = signature(color,k,px/labelSize,t,stop,stacked,type);
+
+    // The red paddle passes in front of the lens and lands in the second pose's hand.
+    if (t>1.47 && t<2.35) {
+        float2 target = center+height*(offset+size*rotate(float2(-.332,-.154),-tilt));
+        float flight = stop ? 1.-smoothstep(1.93,2.32,t) : smoothstep(1.47,1.93,t);
+        float2 from = stop ? target : center+float2(-.137,.163)*height;
+        float2 at = mix(from,.5*units,flight);
+        float radius = mix(stop ? .152*height*size : .001, .62*length(units), flight*flight);
+        float angle = mix(stop ? tilt-.03 : -.41, .065, flight);
+        float2 v = rotate((p-at)/radius,angle);
+        color = mix(color,paddle(color,v,px/radius),1.-smoothstep(2.294,2.345,t));
+    }
+    return float4(color+.014*(seed(pos.xy)-.5),1.);
+}

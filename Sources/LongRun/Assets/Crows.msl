@@ -1,0 +1,347 @@
+#include <metal_stdlib>
+using namespace metal;
+
+vertex float4 vertexMain(uint i [[vertex_id]]) {
+    return float4(i == 1 ? 3. : -1., i == 2 ? 3. : -1., 0, 1);
+}
+
+constexpr sampler sm(coord::normalized,filter::linear,address::clamp_to_edge);
+constant float3 coal = float3(.012,.009,.018);
+constant float3 scarlet = float3(1.,.066,.027);
+float sq(float x) { return x*x; }
+float bell(float x) { return exp(-x*x); }
+float2 rot(float2 p,float a) { return float2(p.x*cos(a)-p.y*sin(a),p.y*cos(a)+p.x*sin(a)); }
+float rand2(float2 p) {
+    float3 q=fract(p.xyx*float3(.1031,.1030,.0973));
+    q+=dot(q,q.yzx+33.33);
+    return fract((q.x+q.y)*q.z);
+}
+float noise2(float2 p) {
+    float2 i=floor(p), f=fract(p);
+    f=f*f*(3.-2.*f);
+    return mix(mix(rand2(i),rand2(i+float2(1,0)),f.x),mix(rand2(i+float2(0,1)),rand2(i+1.),f.x),f.y);
+}
+
+struct Bird {
+    float4 position [[position]];
+    float2 atlas;
+    float light;
+    float opacity;
+    float blur;
+    float eye;
+};
+
+// Four articulated parts, drawn back to front. The two wings bend independently
+// at the wrist. Their tips trail the downstroke and fold in on the recovery.
+vertex Bird flight(uint i [[vertex_id]], uint id [[instance_id]], constant float4 &u [[buffer(0)]]) {
+    Bird o = {};
+    o.position = float4(2,2,0,1);
+    uint strip=i/6, corner=i%6;
+    float2 uv = float2(corner==1 || corner==4 || corner==5, corner==2 || corner==3 || corner==5);
+    float ratio=u.x/u.y, t=u.z;
+    float a=rand2(float2(id,34)), b=rand2(float2(id,13)), c=rand2(float2(id,64)), d=rand2(float2(id,5));
+    float span, bank, pitch, yaw, flap, facing=1.;
+    float2 center, part;
+    float alpha=1., light=.76+.47*a;
+    if (id>=90) {
+        // Loose pinions tumble with a slower angular velocity as the flock clears.
+        if (strip>0) return o;
+        float dt=t-1.35;
+        float spin = 6.28*c+dt*(2.3+3.2*a);
+        float progress=.49*dt+.24*tanh((dt-.73)*4.);
+        center=float2(-.32+1.37*b+progress,.27+1.12*d-.52*dt+.072*sin(spin));
+        span=.045+.31*sq(a);
+        o.atlas=mix(float2(964,609),float2(1534,1534),uv);
+        part=rot((uv-.5)*float2(.59,.95),.52);
+        part.x *= cos(spin)*.89+.09;
+        part=rot(part,1.2+.8*sin(spin*.8)+dt*1.4);
+        alpha=smoothstep(1.17,1.55,t)*(1.-smoothstep(2.36,3.76,t));
+        light=1.1+.4*sin(spin);
+    } else {
+        float dt=t-2.;
+
+        pitch=-.29+.46*c;
+        bank=(.35+.72*d)*(b<.5?-1.:1.);
+        yaw=(a-.5)*.93;
+        flap=t*(15.+12.*b)+c*43.;
+        if (id<11) {
+            // Distant sentinels crossing the moon.
+            span=.029+.049*a;
+            facing=-1.;
+            center=float2(.84+.41*b-(.091+.095*a)*t,.07+.52*c-.095*t);
+            alpha=smoothstep(.0,.22,t)*(1.-smoothstep(1.34,1.82,t));
+            light=.65;
+        } else if (id<22) {
+            // First burst from the shoulder.
+            float age=t-.99-.61*b;
+            float fly=max(0.,age);
+            float x=ratio<1.22?.12:.418;
+            center=float2(x+(.32+.59*d)*fly,.42-(.1+.85*c)*fly+.19*fly*fly);
+            span=(.052+.22*a)*smoothstep(0.,.18,age)*(1.+.51*fly);
+            pitch=-.63*c+.21*fly;
+            alpha=smoothstep(.0,.105,age)*(1.-smoothstep(1.94,2.13,t));
+        } else {
+            // Successive ranks at increasing distances from the background.
+            float z=float(id-22)/67.;
+            span=.105+.12*a+.81*z*z;
+            float crossTime=1.91+(b-.5)*(1.12-.67*z);
+            float speed=1.26+.84*c+2.24*z*z;
+            float travel=(t-crossTime)*speed;
+            center=float2(.50+travel,1.22*d-.10+travel*pitch);
+            if (id>=85) {
+                // The last bird passes directly in front of the lens. Only
+                // cut between plates when its breast and wings fill the view.
+                float rank=float(id-85);
+                span=(1.35+.18*rank)*max(1.,ratio/1.8);
+                center=float2(.50+(dt+.128-.056*rank)*4.25,.14+.252*rank-.74*dt);
+                bank=.84;
+                pitch=-.24;
+                light=.65;
+                if (id==89) {
+                    span=max(3.84,2.27*ratio);
+                    center=float2(.47+dt*6.16,.53-dt*.59);
+                    bank=1.16; yaw=.05; pitch=-.10; flap=.26+dt*6.3; light=.69;
+                }
+            }
+        }
+        if (alpha<=.001 || span<.0001 || abs(center.x-.5)>.51+1.64*span/ratio) return o;
+        float3 bird;
+        if (strip==18) {
+            o.atlas=mix(float2(954,0),float2(1535,560),uv);
+            float2 tail=(o.atlas-float2(1512,286))*float2(.00078,.001);
+            tail.y *= .67+.15*sin(flap-.4);
+            tail=rot(tail,.14+.14*sin(flap-.65));
+            bird=float3(tail.x-.226,-.052+tail.y*sin(bank),tail.y*cos(bank));
+            light*=.76;
+        } else if (strip==19) {
+            o.atlas=mix(float2(0,1105),float2(953,1535),uv);
+            float2 v=(o.atlas-float2(466,1299))*.001;
+            bird=float3(v.x,-v.y,0.);
+            o.eye=1.;
+        } else {
+            float side=strip<18?-1.:1.;
+            float f=(float(strip<18?strip:strip-20)+uv.y)/18.;
+            o.atlas=float2(uv.x*783.,1105.*(1.-f));
+            float radius=1.02-o.atlas.y*.001;
+            float outer=max(0.,radius-.455-.11*(uv.x-.5));
+            float swing=1.05*sin(flap+.24*(uv.x-.5))+.13;
+            float flex=1.07*sin(flap-.76)-.075;
+            float2 axis=(radius-outer)*float2(sin(swing),cos(swing))+outer*float2(sin(flex),cos(flex));
+            float sweep=outer*(.52-.48*sin(flap-.94));
+            bird=float3(.17+(o.atlas.x-645.)*.00086-sweep*.42,axis.x+.03,side*(axis.y+.036));
+            bird.yz=rot(bird.yz,bank+.16*radius);
+            light*=(.72+.26*cos(flap-radius))*(side<0.?.63:1.);
+        }
+        bird.xz=rot(bird.xz,yaw);
+        part=rot(float2(bird.x,-bird.y),pitch+.061*cos(flap));
+        part*=1./(1.-bird.z*.13);
+        part.x*=facing;
+        center.y+=span*.036*sin(flap-.58);
+    }
+    float2 pos=center+part*span/float2(ratio,1.);
+    o.position=float4(pos*float2(2,-2)+float2(-1,1),0,1);
+    o.light=light;
+    o.opacity=alpha;
+    o.blur=smoothstep(.33,2.4,span)*2.9;
+    return o;
+}
+
+// Atlas channels hold coverage, feather sheen and red backlight. Use a coarser
+// mip level for the wings closest to the lens, retaining the fine silhouette.
+fragment float4 plumage(Bird v [[stage_in]], texture2d<float> atlas [[texture(0)]]) {
+    constexpr sampler feather(coord::normalized,filter::linear,mip_filter::linear,address::clamp_to_edge);
+    float3 tex=atlas.sample(feather,v.atlas/1536.,bias(v.blur)).rgb;
+    float3 ink=coal*tex.r+v.light*(float3(.135,.117,.164)*tex.g+float3(.34,.041,.019)*tex.b);
+    if (v.eye>0.) {
+        float r=length(v.atlas-float2(739,1172));
+        ink+=scarlet*(.81*bell(r/10.)+.21*bell(r/34.));
+    }
+    return float4(ink,tex.r)*v.opacity;
+}
+
+// Red reflections on a black ink wash.
+float smoke(float2 p,float t) {
+    p=rot(p,.22);
+    p.x+=t*.16;
+    float n=noise2(p);
+    n+=.49*noise2(rot(p*2.22,1.27)+n*.68-t*.12);
+    n+=.24*noise2(p*5.34+n*.98+t*.21);
+    return n*.58;
+}
+float3 sparks(float2 p,float t) {
+    float3 result=0.;
+    for (int i=0; i<3; i++) {
+        float2 g=p*(6.+i*7.)-float2(.35,-.64)*(i+1.)*t;
+        float n=rand2(floor(g)+4.);
+        if (n<.755) continue;
+        float2 v=fract(g)-.5+.26*float2(sin(23.*n+t),cos(437.*n+t*1.37));
+        v=rot(v,1.16);
+        float flicker=sq(sin(29.*n+t*(2.+n)));
+        result+=(scarlet*bell(length(v)*17.)*.58+float3(1.,.48,.18)*bell(length(v*float2(13.,72.))))*flicker;
+    }
+    return result;
+}
+
+// Three concentric sweeps of a dry brush, with an irregular gold-red rim.
+float3 halo(float3 color, float2 p, float t) {
+    float r=length(p);
+    float a=atan2(p.y,p.x);
+    float2 ray=p/max(r,.001);
+    float broken=noise2(17.*ray+t*.13);
+    float brush=noise2(float2(r*172.,8.*ray.y+2.*ray.x-t*.47));
+    float thickness=(.009+.036*sq(sin(a*1.5+.73*t)))*(.44+broken);
+    float ink=r-.48+.013*(broken-.5);
+    float open=smoothstep(.04,.55,t-.17*sin(a));
+    float3 c=color+float3(.233,.015,.008)*bell((r-.48)*4.4)*(.47+.62*broken);
+    float wash=bell(ink/thickness)*(.16+brush)*smoothstep(.12,.5,broken);
+    wash+=.32*bell((ink-.033)*222.)+.25*bell((r-.566)*540.);
+    c+=float3(.57,.047,.021)*wash*open;
+    float glint=bell((r-.476)*171.)*(.6+.4*sin(3.*a+t*4.));
+    c+=float3(.69,.132,.069)*glint*open;
+    return c;
+}
+float glyph(texture2d<float> map,float2 p,float stepSize) {
+    float value=0.;
+    for(int j=-1;j<=1;j++)
+        for(int i=-1;i<=1;i++)
+            value+=map.sample(sm,(p+float2(i,j)*stepSize/3.)/float2(1536,768)).r;
+    return value/9.;
+}
+float3 title(float3 c,texture2d<float> type,float2 p,float t,bool finalShot) {
+    float stepSize=1536.*dfdx(p.x);
+    float show=smoothstep(.035,.49,t-p.x*.18);
+    float appear=smoothstep(.32,.7,t);
+    float shine=bell((p.x+.26*p.y-.91*t+.45)*8.);
+    float2 v=p-float2(0.,.04*sq(1.-show));
+    float2 q=v*1536.+float2(768.,224.);
+    if(abs(v.x)<.5 && q.y>0. && q.y<448.){
+        float alpha=glyph(type,q,stepSize);
+        float3 silver=mix(float3(1.,.96,.87),float3(.78,.65,.63),smoothstep(-.13,.15,v.y));
+        c=mix(c,silver+.34*shine,show*alpha);
+    }
+    float2 label=p-float2(0.,.253+.028*(1.-appear));
+    if (abs(label.x)<.32 && abs(label.y)<.056){
+        float a=glyph(type,label*1536.+float2(768.,528.),stepSize);
+        c=mix(c,finalShot?float3(1.,.73,.65):float3(1.,.83,.69),appear*a);
+    }
+    // Vermilion seal set above the wordmark.
+    float2 st=p+float2(0.,.283);
+    float2 box=abs(st);
+    float line=bell((abs(st.y)-.004)*780.)*(1.-smoothstep(.122,.36,box.x))*smoothstep(.089,.105,box.x);
+    c+=scarlet*line*.66*show;
+    if (max(box.x,box.y)<.079) {
+        float grain=noise2(st*241.);
+        float border=max(box.x,box.y)+grain*.006;
+        float mark=glyph(type,st*1080.+float2(768,688),stepSize*.703);
+        float band=smoothstep(.062,.064,border)*(1.-smoothstep(.071,.073,border));
+        c=mix(c,float3(.95,.105,.057),saturate(band+mark)*(.7+.37*grain)*show);
+    }
+    return c;
+}
+
+// Original irises retain their linework while the highlights catch the light.
+float3 sharingan(float3 c, float2 p, float t, bool second, bool left) {
+    float radius=second?13.5:(left?14.2:10.8);
+    float2 v=p/radius;
+    float r=length(v);
+    float surge=bell((t-(second?.65:.93))*8.)+.35*bell((t-1.31)*14.);
+    float pulse=second?smoothstep(.21,.42,t):smoothstep(.0,.55,t);
+    float iris=(1.-smoothstep(.87,1.03,r))*smoothstep(.032,.24,c.r-c.g);
+    c+=scarlet*(.31+.21*surge)*pulse*iris;
+    c+=scarlet*pulse*(.068+.13*surge)*bell(r*.54);
+    c+=float3(1.,.35,.25)*pulse*surge*(.68*bell(v.y*13.)+.13*bell(v.y*3.))*bell(v.x*.215)*(1.-smoothstep(2.6,3.75,abs(v.x)));
+    c+=float3(1.,.87,.7)*pulse*bell(length(v+float2(.33,.35))*8.);
+    return c;
+}
+
+// Two camera tracks preserve the raven and the hand seal at different aspect ratios.
+float3 moon(texture2d<float> art, float2 uv, float aspect, float t, bool tall) {
+    float intro=1.-smoothstep(0.,.52,t);
+    float dash=smoothstep(1.28,1.97,t);
+    float scale=tall?min(1275.,1012./aspect):min(940.,1578./aspect);
+    float2 anchor=tall?float2(mix(.625,.51,smoothstep(.51,.81,aspect)),mix(.275,.325,smoothstep(.54,.86,aspect))):float2(.698-.036*smoothstep(1.23,1.62,aspect),.397);
+    float2 p=(uv-anchor)*float2(aspect,1.)*scale*(1.+.052*intro-.048*t-.162*dash);
+    p=rot(p,.026*intro-.025*dash);
+    float2 q=p+float2(550.+9.*sin(t*2.5),353.);
+    float tilt=1.-smoothstep(477.,646.,q.y);
+    float actor=tilt*smoothstep(240.,390.,q.x)*(1.-smoothstep(641.,752.,q.x));
+    q=float2(510,534)+rot(q-float2(510,534),actor*(.066*intro-.033*sin(t*2.32)));
+    q.y+=actor*(6.*sin(3.2*t)-4.*intro);
+    float wind=sin(5.1*t-.013*q.y);
+    float hair=bell((q.x-441.)/34.)+.79*bell((q.x-548.)/9.)+bell((q.x-697.)/37.);
+    q.x+=hair*(4.4*wind+8.*dash)*smoothstep(104.,444.,q.y);
+    // Perched bird follows the gaze, then lifts its head before the flock erupts.
+    float bird=bell(length((q-float2(180.,297.))/float2(95,122)));
+    q=float2(129.,345.)+rot(q-float2(129.,345.),bird*(.118*sin(5.4*t)+.22*smoothstep(.77,1.15,t)));
+    float2 eye=q.x<563.?float2(508.,325.):float2(615.,384.);
+    float2 iris=q-eye;
+    float spin=(1.-smoothstep(6.,14.,length(iris)))*(.14+1.07*smoothstep(.37,1.,t));
+    q=eye+rot(iris,spin);
+    float3 pic=art.sample(sm,q/float2(1080.,1440.)).rgb;
+    pic=pow(max(pic,0.),float3(.90,.92,.91));
+    pic=sharingan(pic,iris,t,false,q.x<563.);
+    float2 red=q-float2(187.,281.);
+    pic+=scarlet*(.34+.85*bell((t-.87)*8.))*(bell(length(red)*.086)+.65*bell(red.y*.93)*bell(red.x*.028));
+    pic+=float3(.31,.22,.19)*bell((q.x+.32*q.y-342.-t*533.)*.024)*bell(length(q-float2(612,241))*.011);
+    float edge=smoothstep(-5.,142.,q.x)*(1.-smoothstep(1027.,1080.,q.x));
+    edge*=smoothstep(0.,61.,q.y);
+    if (tall) edge*=1.-smoothstep(.52,.78,uv.y);
+    return mix(coal,pic,edge);
+}
+float3 seal(texture2d<float> art,float2 uv,float aspect,float t,bool tall) {
+    float shoot=bell((t-.53)*6.4);
+    float unlock=smoothstep(.16,.84,t);
+    float2 origin=tall?float2(.5,.377):float2(.353,.416);
+    float scale=tall?min(1550.,958./aspect):min(979.,1545./aspect);
+    float2 p=(uv-origin)*float2(aspect,1.)*scale*(1.+.09*(1.-unlock)-.032*t-.047*shoot);
+    p=rot(p,-.063*(1.-unlock));
+    float2 q=p+float2(550.+4.*sin(2.7*t),650.);
+    float head=1.-smoothstep(679.,835.,q.y);
+    q.y+=head*(12.*smoothstep(.08,.6,t)-8.+3.3*sin(4.*t));
+    q.x+=smoothstep(499.,728.,q.y)*sin(5.44*t-.013*q.y)*(.72+4.*bell((q.x-454.)*.022)+9.*bell((q.x-765.)*.012));
+    float hand=bell((q.x-563.)/55.)*smoothstep(776.,835.,q.y);
+    q.y-=hand*19.*(1.-unlock);
+    // Reflection in the red water and the dissolving edge of the cloak.
+    q.x+=smoothstep(837.,901.,q.x)*smoothstep(552.,706.,q.y)*sin(q.y*.18-t*6.)*4.;
+    float flow=rand2(floor(q/float2(6.,5.)));
+    q.x+=bell((q.x-303.)/106.)*(1.-unlock)*(flow-.4)*29.;
+    bool left=q.x<551.;
+    float2 eye=left?float2(474,650):float2(625.,650.);
+    float2 iris=q-eye;
+    q=eye+rot(iris,(.96*unlock+.11*t)*(1.-smoothstep(8.,14.,length(iris))));
+    float3 pic=art.sample(sm,q/float2(1080.,1440.)).rgb;
+    pic=pow(max(pic,0.),float3(.88,.905,.92));
+    pic=sharingan(pic,iris,t,true,left);
+    float glow=bell((q.y-650.)/23.)*bell((q.x-555.)/178.);
+    pic+=float3(.27,.013,.009)*shoot*glow;
+    pic+=float3(.24,.16,.16)*bell((q.x-.19*q.y-125.-t*610.)/37.)*bell(length((q-float2(550,571))/float2(89,45)));
+    float edge=smoothstep(0.,299.,q.x)*(1.-smoothstep(912.,1076.,q.x));
+    if (tall) edge*=1.-smoothstep(.56,.77,uv.y);
+    return mix(coal,pic,edge);
+}
+
+fragment float4 crows(float4 pos [[position]], constant float4 &u [[buffer(0)]],
+  texture2d<float> art [[texture(0)]],texture2d<float> type [[texture(1)]],texture2d<float> face [[texture(2)]]) {
+    float2 uv=pos.xy/u.xy;
+    float aspect=u.x/u.y,t=u.z;
+    bool tall=aspect<1.22;
+    bool second=t>2.;
+    float age=second?t-2.:t;
+    float2 p=uv*float2(aspect,1.);
+    float3 ink=second?seal(face,uv,aspect,age,tall):moon(art,uv,aspect,t,tall);
+    float2 focus=tall?float2(.5,.787):float2(second?.808:.197,.474);
+    float span=tall?min(.383,aspect*.64):min(.68,.328*aspect);
+    float2 k=(uv-focus)*float2(aspect,1.)/span;
+    float cloud=smoke(p*float2(3.2,7.8),t);
+    ink+=float3(.096,.102,.133)*sq(cloud)*smoothstep(.56,.99,uv.y);
+    ink+=float3(.092,.021,.012)*cloud;
+    ink=mix(ink,coal,.84*bell(length(k*1.62)));
+    ink=halo(ink,k,age);
+    ink+=sparks(p,t)*.73*(1.-.8*bell(length(k*2.9)));
+    ink=title(ink,type,k,age,second);
+    float backlight=bell((t-1.715)*7.)+.67*bell((t-2.31)*8.);
+    ink+=float3(.49,.067,.035)*backlight*(.37+cloud)*bell((uv.y-.38)*1.83);
+    float vignette=smoothstep(.43,.81,length(uv-.5));
+    ink*=1.-.67*vignette;
+    return float4(ink+.016*(rand2(pos.xy)-.5),1.);
+}
