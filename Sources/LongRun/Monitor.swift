@@ -176,7 +176,7 @@ extension PanelModel {
             return date <= time
         }
         let guarded = journal.state.guards.values.contains { $0.accountID == profile.id }
-        return quotaSchedule.nextCheck(for: profile, at: time, waiting: waiting || guarded)
+        return quotaSchedule.nextCheck(for: profile, at: time, waiting: waiting, guarded: guarded)
     }
 
     func tickInterval(active: Bool, at time: Date) -> TimeInterval {
@@ -217,37 +217,62 @@ extension PanelModel {
         // Check guarded accounts before background catalog refreshes. Once
         // a low reading is known, do not wait behind unrelated accounts.
         let bound = Set(journal.state.guards.values.compactMap(\.accountID))
-        func poll(_ profile: Profile) async {
-            guard !syncingAccounts else { return }
+        func poll(_ profile: Profile) async -> Bool {
+            guard !syncingAccounts || bound.contains(profile.id) else { return false }
             guard !refreshingQuotaIDs.contains(profile.id), let due = nextRead(profile, at: Date()),
-                  urgent || due <= Date(), busy == nil, !Task.isCancelled, online, epoch == connectionEpoch else { return }
+                  urgent || due <= Date(), busy == nil, !Task.isCancelled, online, epoch == connectionEpoch else { return false }
             await pollAccountQuota(profile)
+            return true
         }
-        for profile in book.accounts where bound.contains(profile.id) { await poll(profile) }
-        now = Date()
-        guard busy == nil, online, epoch == connectionEpoch else { return }
-        await observeLocal(epoch: epoch)
-        guard online, epoch == connectionEpoch else { return }
-        let guardedIDs = Set(guardedCodexAccounts.map(\.id))
-        for account in observationOrder {
+        func checkWindow(_ account: Profile) async -> Bool {
             guard busy == nil, online, epoch == connectionEpoch, !Task.isCancelled,
                 let endpoint = Desktop.running(account.id), !account.needsLogin
-            else { continue }
+            else { return false }
             do {
                 if try await observeCodex(account, endpoint: endpoint, epoch: epoch) {
-                    return
+                    return true
                 }
             } catch {
                 do { try pause(account.id, changed: (error as? CodexIssue) == .identity) } catch { failure(error) }
-                if guardedIDs.contains(account.id), let pool = account.poolID, account.current(at: Date())?.lowForGuard == true {
+                if bound.contains(account.id), let pool = account.poolID, account.current(at: Date())?.lowForGuard == true {
                     rotationNotes[pool] = "额度 ≤ 2%，暂时无法核实独立窗口的实时会话。"
                 }
-                if force && guardedIDs.contains(account.id) && !(error is StorageError) {
+                if force && bound.contains(account.id) && !(error is StorageError) {
                     flash("无法核实任务窗口中的对话，已暂停自动操作。")
                 }
             }
+            return false
         }
-        for profile in book.accounts where !bound.contains(profile.id) { await poll(profile) }
+        var checked = Set<UUID>()
+        let priority = book.accounts.filter { bound.contains($0.id) }.sorted {
+            ($0.history.last?.limiting?.remaining ?? 100) < ($1.history.last?.limiting?.remaining ?? 100)
+        }
+        for profile in priority {
+            _ = await poll(profile)
+            guard busy == nil, online, epoch == connectionEpoch, !Task.isCancelled else { return }
+            now = Date()
+            guard let latest = book.accounts.first(where: { $0.id == profile.id }),
+                  latest.current(at: now)?.lowForGuard == true else { continue }
+            checked.insert(latest.id)
+            if mainGuard?.accountID == latest.id {
+                await observeLocal(epoch: epoch)
+                if mainGuard?.accountID != latest.id { return }
+            } else if await checkWindow(latest) { return }
+        }
+        now = Date()
+        guard busy == nil, online, epoch == connectionEpoch else { return }
+        if mainGuard?.accountID.map(checked.contains) != true { await observeLocal(epoch: epoch) }
+        guard online, epoch == connectionEpoch else { return }
+        for account in observationOrder where !checked.contains(account.id) {
+            if await checkWindow(account) { return }
+        }
+        // A slow observation can outlast the one-second guard interval. Allow
+        // one due background read per pass even when that deadline has passed.
+        let time = Date()
+        let deadline = book.accounts.filter { bound.contains($0.id) }.compactMap { nextRead($0, at: time) }.min()
+        for profile in book.accounts where !bound.contains(profile.id) {
+            if await poll(profile), let deadline, Date() >= deadline { break }
+        }
     }
 
     private func observeCodex(_ account: Profile, endpoint: Endpoint, epoch: UUID) async throws -> Bool {
@@ -340,7 +365,7 @@ extension PanelModel {
                 let previous = record.status
                 record.observe(event)
                 record.clearStaleCheck(at: time)
-                if case .waiting = record.status, let reading {
+                if case .waiting = record.status, let reading, !(codexGuard != nil && reading.lowForGuard) {
                     // This adapter deliberately supplies no compare-and-start token.
                     // It can display waiting resources but cannot authorize an automatic send.
                     let safe = Observation(

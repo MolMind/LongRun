@@ -27,6 +27,13 @@ package struct WindowRequest: Codable, Sendable {
 }
 
 @MainActor package enum Desktop {
+    nonisolated package static func synchronizeTools(from source: UUID, to destination: UUID) async throws {
+        guard source != destination else { return }
+        let previous = try ProfileHome(id: source, createIfMissing: false)
+        let next = try ProfileHome(id: destination, createIfMissing: false)
+        try next.copyMissingTools(from: previous)
+    }
+
     package static func running(_ id: UUID) -> Endpoint? {
         guard let profile = try? ProfileHome(id: id, createIfMissing: false), let e = try? Endpoint.current(profile),
             application(e) != nil

@@ -149,11 +149,11 @@ extension Desktop {
         let url = try await relay.start()
         let config = NSWorkspace.OpenConfiguration()
         config.createsNewApplicationInstance = true
-        // The app-server owns the target account credentials. Keep the desktop
-        // renderer on the main window's Codex home so its project and sidebar
-        // state stay in the same presentation scope across account rotation.
+        // Keep the renderer on the selected account home so plugins, skills,
+        // and account-scoped settings remain available after rotation. The
+        // shared SQLite home keeps project and sidebar state continuous.
         config.environment = ["CODEX_APP_SERVER_WS_URL": url.absoluteString, "CODEX_APP_SERVER_USE_LOCAL_DAEMON": "0",
-                              "CODEX_HOME": defaultHome.path, "CODEX_SQLITE_HOME": defaultHome.path]
+                              "CODEX_HOME": home.path, "CODEX_SQLITE_HOME": defaultHome.path]
         let before = Date()
         let app = try await NSWorkspace.shared.openApplication(at: install.app, configuration: config)
         guard let started = app.launchDate, started >= before - 2,

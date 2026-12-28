@@ -39,6 +39,11 @@ struct QuotaTests {
         #expect(schedule.nextCheck(for: a, at: now) == now + 240)
         #expect(schedule.nextCheck(for: b, at: now) == now + 30)
         #expect(schedule.nextCheck(for: a, at: now, waiting: true) == now + 8)
+        for remaining in [5.01, 5, 2, 0] {
+            a.history.append(read(remaining))
+            #expect(schedule.nextCheck(for: a, at: now, guarded: true) == now + (remaining > 5 ? 8 : 1))
+            #expect(schedule.nextCheck(for: a, at: now) == now + 30)
+        }
         a.history.append(read(50))
         #expect(schedule.nextCheck(for: a, at: now) == now + 90)
         a.history.append(read(80, reset: 15))

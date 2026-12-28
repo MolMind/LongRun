@@ -74,7 +74,26 @@ struct PoolGuardTests {
         #expect(TaskScope.pool(pool.id).availability(in: [account, spare], at: time) == .available)
         #expect(allowed([limit, done]))
         #expect(!allowed([limit]))
+        state.pause(b.id)
+        #expect(allowed([limit]))
+        #expect(Set(state.rotationTargets(pool: pool.id, observed: [limit]) ?? []) == [a, b])
+        let saved = try JSONEncoder().encode(state)
+        state = try JSONDecoder().decode(WatchState.self, from: saved)
+        state.pause(b.id)
+        #expect(allowed([limit]))
+        for activity in [Activity.running, .approval, .answer, .retrying, .resting, .unknown, .activeUnverified] {
+            state.records[b.id]?.observe(Observation(target: b, turn: "active", activity: activity, time: time))
+            state.pause(b.id)
+            #expect(!allowed([limit]), "Disconnected while \(activity)")
+        }
+        for input in [Observation.Input.queued, .editing] {
+            state.records[b.id]?.observe(Observation(target: b, turn: "busy", activity: .ended, time: time, input: input))
+            state.pause(b.id)
+            #expect(!allowed([limit]))
+        }
+        state.records[b.id]?.observe(done)
         #expect(!allowed([limit, limit]))
+
         #expect(!allowed([limit, done], host: "other"))
         #expect(!allowed([Observation(target: a, turn: "new", activity: limit.activity, time: time), done]))
         for activity in [Activity.running, .approval, .answer, .retrying, .resting, .unknown, .activeUnverified] {

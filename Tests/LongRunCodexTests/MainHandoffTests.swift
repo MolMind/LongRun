@@ -9,6 +9,7 @@ import Testing
     var user = "original"
     var turn = "old"
     var active = true
+    var flags = [String]()
     var exhausted = false
     var queued = false
     var saved = true
@@ -25,16 +26,18 @@ import Testing
             return ["supportsChatgptAccountSwitching": true, "sessions": [
                 ["userId": "next", "sessionId": "saved", "workspaces": [["accountId": "team"]]] as JSON]]
         case "thread/loaded/list": return ["data": [thread]]
-        case "thread/read":
-            let status: JSON = ["type": active ? "active" : "idle", "activeFlags": [String]()]
+        case "thread/list", "thread/read":
+            let status: JSON = method == "thread/list" ? ["type": "notLoaded"] :
+                ["type": active ? "active" : "idle", "activeFlags": flags]
             let row: JSON = ["id": thread, "originator": "Codex Desktop", "source": "appServer",
                              "cwd": "/project", "createdAt": 100.0, "parentThreadId": NSNull(),
                              "attachedToThreadId": NSNull(), "forkedFromId": NSNull(), "ephemeral": false, "status": status]
-            return ["thread": row]
+            return method == "thread/list" ? ["data": [row]] : ["thread": row]
         case "thread/queue/list": return ["data": queued ? ["queued"] : []]
         case "thread/turns/list":
             if exhausted {
-                let failure: JSON = ["id": turn, "status": "failed", "error": ["codexErrorInfo": "usageLimitExceeded"]]
+                let failure: JSON = ["id": turn, "status": "failed", "completedAt": 101.0,
+                                     "error": ["codexErrorInfo": "usageLimitExceeded"]]
                 return ["data": [failure]]
             }
             return ["data": [["id": turn, "status": active ? "inProgress" : "interrupted"]]]
@@ -62,6 +65,37 @@ import Testing
 }
 
 @MainActor struct MainHandoffTests {
+    @Test func staleListingRequiresLiveStatusAndRechecksQueueBeforeInterrupt() async throws {
+        let link = HandoffLink(stream: Stdio(configure: Process()), readOnly: false)
+        defer { link.close() }
+        link.user = "next"
+        func current() async throws -> Observation {
+            let rows = try await link.observeThreads(link.target, environment: .daily, host: "local",
+                launch: .distantPast, receipts: [:], usage: nil, tracked: [], requireIdleQueues: false)
+            return try #require(rows.first?.observation)
+        }
+        let running = try await current()
+        #expect(running.activity == .running)
+        for (flag, expected) in [("waitingOnApproval", Activity.approval), ("waitingOnUserInput", .answer)] {
+            link.flags = [flag]
+            #expect(try await current().activity == expected)
+            await #expect(throws: CodexIssue.mainChanged) {
+                try await link.stopForRotation([running], source: link.target, validate: {})
+            }
+        }
+        link.flags = []
+        link.queued = true
+        await #expect(throws: CodexIssue.mainChanged) {
+            try await link.stopForRotation([running], source: link.target, validate: {})
+        }
+        link.active = false
+        link.exhausted = true
+        let failed = try await current()
+        #expect(failed.activity == .exhausted(willRetry: false, terminal: true))
+        #expect(failed.input == .queued)
+        #expect(link.actions.isEmpty)
+    }
+
     @Test func resumesQuotaStoppedObservationAfterColdSwitch() async throws {
         let link = HandoffLink(stream: Stdio(configure: Process()), readOnly: false)
         defer { link.close() }

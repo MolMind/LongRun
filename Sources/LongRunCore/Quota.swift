@@ -217,12 +217,15 @@ package struct QuotaRefreshSchedule {
         retries[id] = nil
     }
 
-    package func nextCheck(for profile: Profile, at now: Date, waiting: Bool = false) -> Date? {
+    package func nextCheck(for profile: Profile, at now: Date, waiting: Bool = false, guarded: Bool = false) -> Date? {
         guard profile.canRefreshQuota else { return nil }
         if let retry = retries[profile.id] { return retry.due }
         guard let reading = profile.current(at: now), let remaining = reading.limiting?.remaining else { return now }
         // Refresh before the five-minute validity boundary, even if the window is hidden.
-        let interval: TimeInterval = waiting ? 8 : remaining <= 20 ? 30 : remaining <= 50 ? 90 : 240
+        let interval: TimeInterval
+        if guarded && remaining <= 5 { interval = 1 }
+        else if waiting || guarded { interval = 8 }
+        else { interval = remaining <= 20 ? 30 : remaining <= 50 ? 90 : 240 }
         return min(reading.checked + interval, reading.windows.compactMap(\.reset).min() ?? .distantFuture)
     }
 }

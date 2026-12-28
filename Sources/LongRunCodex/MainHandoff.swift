@@ -330,7 +330,8 @@ extension CodexChannel {
             return event.activity.permitsRestart && ThreadDecoder.activity(status, turn: turn) == event.activity
         }
         try await inventory()
-        for event in events {
+        // A lone running turn is checked immediately before interrupt below.
+        for event in events where events.count > 1 || event.activity != .running {
             guard try await check(event, stopped: false) else { throw CodexIssue.mainChanged }
         }
         for event in events where event.activity == .running {

@@ -53,6 +53,20 @@ extension PanelModel {
         guard selected.count == mainTurns.count, prior == mainGuard else { throw CodexIssue.mainChanged }
         let knownThreads = selected.map(\.id) + journal.state.records.values
             .filter { $0.poolID == pool && $0.target.environment == .daily }.map { $0.target.thread }
+        @MainActor func validate(_ choice: Profile, requireWindow: Bool = true) throws {
+            try Task.checkCancellation()
+            if requireWindow, try Desktop.mainApplication() == nil { throw CodexIssue.mainWindow }
+            guard online, epoch == connectionEpoch, current == .scope, selectedPoolID == pool,
+                  prior == mainGuard, selectedMainCodex, guardPools.contains(where: { $0.id == pool }),
+                  guardMembers(in: pool).contains(where: {
+                      $0.id == choice.id && $0.owner == choice.owner && $0.account == choice.account
+                  }) else { throw PoolIssue.outdated }
+        }
+        if let old = prior?.accountID {
+            try validate(first, requireWindow: false)
+            try await Desktop.synchronizeTools(from: old, to: first.id)
+            try validate(first, requireWindow: false)
+        }
         var draft: MainDraft?
         if prior != nil, Desktop.mainEndpoint() == nil {
             draft = Desktop.captureDraft(endpoint: nil, threads: knownThreads)
@@ -62,15 +76,6 @@ extension PanelModel {
             busy = "正在重新连接主窗口"
             try await Desktop.restartMain(accountID: first.id)
             restarted = true
-        }
-        @MainActor func validate(_ choice: Profile) throws {
-            try Task.checkCancellation()
-            guard try Desktop.mainApplication() != nil else { throw CodexIssue.mainWindow }
-            guard online, epoch == connectionEpoch, current == .scope, selectedPoolID == pool,
-                  prior == mainGuard, selectedMainCodex, guardPools.contains(where: { $0.id == pool }),
-                  guardMembers(in: pool).contains(where: {
-                      $0.id == choice.id && $0.owner == choice.owner && $0.account == choice.account
-                  }) else { throw PoolIssue.outdated }
         }
         if try Desktop.mainApplication() != nil { try validate(first) }
         if !selected.isEmpty {

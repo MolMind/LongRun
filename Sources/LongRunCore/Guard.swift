@@ -134,6 +134,14 @@ package struct Continuation: Sendable, Equatable {
 }
 
 package struct GuardRecord: Codable, Sendable, Equatable {
+    /// A session missing from one observation pass is safe to migrate only
+    /// after its last persisted state proves that no work is running or waiting
+    /// for a person. Unknown and active states remain blocking.
+    var safeToRotateWhenUnobserved: Bool {
+        guard failure == nil, lastTurnClosed == true else { return false }
+        return status == .disconnected || status == .cancelled || status == .completed
+    }
+
     package struct Failure: Codable, Sendable, Equatable {
         package let turn: String
         package let time: Date
@@ -155,6 +163,8 @@ package struct GuardRecord: Codable, Sendable, Equatable {
     /// which records when the session entered the guard.
     package private(set) var runningSince: Date?
     private var lastTerminal: Date?
+    // A disconnect alone proves nothing. Older journals omit this evidence.
+    private var lastTurnClosed: Bool?
     // A delayed replay of a previously handled interruption may arrive after a newer one.
     // Tombstones are local identifiers, discarded when guard is revoked.
     private var handledTurns: Set<String> = []
@@ -178,6 +188,7 @@ package struct GuardRecord: Codable, Sendable, Equatable {
         next.lastCompletion = lastCompletion
         next.lastRead = lastRead
         next.lastObservation = lastObservation
+        next.lastTurnClosed = lastTurnClosed
         return next
     }
 
@@ -222,6 +233,7 @@ package struct GuardRecord: Codable, Sendable, Equatable {
         guard sample.activity != .offline else { disconnect(); return }
         guard sample.time >= (lastObservation ?? .distantPast) else { return }
         if case .exhausted = sample.activity, handledTurns.contains(sample.turn) { return }
+        lastTurnClosed = nil
         guard !sample.turn.isEmpty else { status = .unknown; return }
         if let pending = failure, let intent = pending.intent {
             if sample.turn != pending.turn && sample.receipt == intent && sample.activity != .unknown {
@@ -274,6 +286,9 @@ package struct GuardRecord: Codable, Sendable, Equatable {
             cancel()
             if !event.isEmpty { lastCompletion = event; status = .completed } else { status = .ended }
         case .offline: disconnect()
+        }
+        if status == .ended || status == .cancelled || status == .completed {
+            lastTurnClosed = sample.input != .queued && sample.input != .editing
         }
     }
 

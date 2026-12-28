@@ -107,6 +107,21 @@ package struct WatchState: Codable, Sendable, Equatable {
         }
     }
 
+    // Closed tabs retain their binding across a switch. stopForRotation separately
+    // verifies the exact loaded inventory before interrupting any live turn.
+    package func rotationTargets(pool: UUID, observed: [Observation]) -> [Target]? {
+        let live = Set(observed.map(\.target))
+        let members = records.values.filter { $0.poolID == pool }
+        let targets = members.map(\.target)
+        guard let binding = guards[pool], live.isSubset(of: targets), Set(targets.map(\.thread)).count == targets.count,
+              members.allSatisfy({ record in
+                  record.target.environment == binding.environment && record.target.account == binding.account &&
+                  record.target.host == binding.host && (live.contains(record.target) || record.safeToRotateWhenUnobserved)
+              })
+        else { return nil }
+        return targets
+    }
+
     /// A manual stop is never an instruction to resume. Only the exact live
     /// turns in this snapshot may be interrupted by the handoff.
     package func canRotate(pool: ResourcePool, account: Profile, host: String, observed: [Observation], at now: Date, manualRecovery: Bool = false) -> Bool {
@@ -118,7 +133,7 @@ package struct WatchState: Codable, Sendable, Equatable {
             manualRecovery || observed.contains(where: { $0.requiresHandoff }),
             Set(observed.map { $0.target.thread }).count == observed.count,
             Set(observed.map(\.target)).count == observed.count,
-            records.values.filter({ $0.poolID == pool.id }).count == observed.count
+            rotationTargets(pool: pool.id, observed: observed) != nil
         else { return false }
         return observed.allSatisfy { event in
             let target = event.target

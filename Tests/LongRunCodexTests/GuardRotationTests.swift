@@ -24,7 +24,12 @@ import LongRunCore
             reply["thread"] = row
         }
         if method == "thread/list", let rows = reply["data"] as? [JSON] {
-            reply["data"] = rows.map { $0.merging(["originator": "Codex Desktop"]) { _, new in new } }
+            reply["data"] = rows.map { row in
+                var listed = row
+                listed["originator"] = "Codex Desktop"
+                if user == "A" { listed["status"] = ["type": "notLoaded"] }
+                return listed
+            }
         }
         return reply
     }

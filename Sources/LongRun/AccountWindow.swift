@@ -49,6 +49,7 @@ extension PanelModel {
               rotationChecks[id] != .distantFuture, manualRecovery || reading.checked > (rotationChecks[id] ?? .distantPast) else { return false }
         let events = threads.filter { !$0.usageOnly }.map(\.observation)
         let targets = events.map(\.target)
+        let migration = journal.state.rotationTargets(pool: id, observed: events)
         let pending = events.filter(\.requiresHandoff)
         func note(_ text: String) {
             guard journal.state.guards[id] == binding, rotationNotes[id] != text else { return }
@@ -65,15 +66,24 @@ extension PanelModel {
             }
         }
         func valid() -> Bool {
-            guard online, connectionEpoch == epoch, manualRecovery || busy == nil, !Task.isCancelled,
+            guard let migration, let currentTargets = journal.state.rotationTargets(pool: id, observed: events),
+                  Set(migration) == Set(currentTargets),
+                  online, connectionEpoch == epoch, manualRecovery || busy == nil, !Task.isCancelled,
                   journal.state.guards[id] == binding, book.pool(id) == pool, !activeAPIs.contains(id),
                   endpoint == nil ? Desktop.mainEndpoint() != nil : Desktop.running(source.id) == endpoint,
                   let current = guardMembers(in: id).first(where: { $0.id == source.id && $0.owner == source.owner })
             else { return false }
             return journal.state.canRotate(pool: pool, account: current, host: binding.host, observed: events, at: Date(), manualRecovery: manualRecovery)
         }
-        guard valid() else {
-            note("额度 ≤ 2%，等待核实运行回合、审批和输入队列。")
+        guard let migration, valid() else {
+            let reason: String
+            if events.contains(where: { $0.activity.needsPerson }) { reason = "有会话等待审批或回答" }
+            else if events.contains(where: { $0.input == .queued || $0.input == .editing }) { reason = "有未处理的输入" }
+            else if migration == nil { reason = "守护记录与实时会话不一致，请核对窗口" }
+            else if events.contains(where: { !$0.activity.permitsRestart && $0.activity != .running }) { reason = "无法确认部分会话的运行状态" }
+            else if pending.isEmpty { reason = "暂无需要接续的回合" }
+            else { reason = "账号或会话状态已变化，正在重新核对" }
+            note("额度 ≤ 2%，" + reason + "。")
             return false
         }
         rotationChecks[id] = reading.checked
@@ -92,11 +102,14 @@ extension PanelModel {
                 quota.usable(at: Date(), for: member.account) else { throw CodexIssue.mainChanged }
             }
             try validate()
-            if endpoint != nil, !targets.isEmpty, try await !accounts.canRestore(next, targets: targets, guardIndex: pool.environmentID) {
+            if endpoint != nil, !migration.isEmpty, try await !accounts.canRestore(next, targets: migration, guardIndex: pool.environmentID) {
                 note("备用账号无法读取原会话，已保留运行中的任务。")
                 notify(.manual, event: "cannot-restore-\(next.id.uuidString)")
                 return false
             }
+            try validate()
+            guard Desktop.running(next.id) == nil else { throw CodexIssue.ownership }
+            try await Desktop.synchronizeTools(from: source.id, to: next.id)
             try validate()
             note("正在停止当前回合并切换至 " + next.displayName)
             func markAttempt() {
@@ -130,7 +143,7 @@ extension PanelModel {
                 host = destination.instance.uuidString
             }
             try validate()
-            try applyHandoff(pool: id, from: targets, to: next, host: host)
+            try applyHandoff(pool: id, from: migration, to: next, host: host)
             if endpoint != nil { window = next.id; windowPoolID = id }
             rotationChecks[id] = nil
             rotationNotes[id] = nil
@@ -399,6 +412,14 @@ extension PanelModel {
             return Observation(target: record.target, turn: failure.turn,
                 activity: .exhausted(willRetry: false, terminal: true), time: Date())
         }
+        if !main, !targets.isEmpty, try await !accounts.canRestore(next, targets: targets, guardIndex: pool.environmentID) {
+            throw CodexIssue.ownership
+        }
+        try validate()
+        guard (main ? Desktop.mainEndpoint() : Desktop.running(source.id)) == nil,
+              Desktop.running(next.id) == nil else { throw CodexIssue.ownership }
+        try await Desktop.synchronizeTools(from: source.id, to: next.id)
+        try validate()
         let host: String
         if main {
             guard Desktop.mainEndpoint() == nil, Desktop.running(next.id) == nil else { throw CodexIssue.ownership }
@@ -416,10 +437,6 @@ extension PanelModel {
             try applyHandoff(pool: id, from: targets, to: next, host: host)
             await returnToDraft(draft, destination: Desktop.mainEndpoint())
         } else {
-            if !targets.isEmpty, try await !accounts.canRestore(next, targets: targets, guardIndex: pool.environmentID) {
-                throw CodexIssue.ownership
-            }
-            try validate()
             guard Desktop.running(source.id) == nil, Desktop.running(next.id) == nil,
                   let destination = try await guardEndpoint(for: next, in: id, epoch: epoch, allowExisting: false),
                   destination.belongs(to: pool) else { throw CodexIssue.ownership }

@@ -169,22 +169,28 @@ extension CodexChannel {
                     ])
                 guard let turn = (page["data"] as? [JSON])?.first, let turnID = turn["id"] as? String else { continue }
                 var activity = ThreadDecoder.activity(status, turn: turn)
-                if activity == .activeUnverified, (status["activeFlags"] as? [String])?.isEmpty == true,
-                   turn["status"] as? String == "inProgress" { activity = .running }
-                var input = Observation.Input.unavailable
-                if requireIdleQueues || activity == .exhausted(willRetry: false, terminal: true) {
-                    let queue = try? await request("thread/queue/list", ["threadId": id, "limit": 1])
-                    if requireIdleQueues, (queue?["data"] as? [Any])?.isEmpty != true { throw CodexIssue.ownership }
-                    if let data = queue?["data"] as? [Any], !data.isEmpty { input = .queued }
-                }
-                if !usageOnly && activity == .exhausted(willRetry: false, terminal: true) {
+                // A state-db listing may lag the live turn. Never infer execution
+                // from inProgress alone, since the thread may be awaiting approval.
+                var liveStatus = status
+                if !usageOnly && (activity == .exhausted(willRetry: false, terminal: true) ||
+                    status["type"] as? String == "notLoaded" ||
+                    (activity == .unknown && turn["status"] as? String == "inProgress")) {
                     let metadata = try await request("thread/read", ["threadId": id, "includeTurns": false])
                     guard let current = metadata["thread"] as? JSON, current["id"] as? String == id,
                         current["cwd"] as? String == cwd,
                         ThreadDecoder.belongsToApp(current, since: earliest, isolated: environment != .daily),
                         let currentStatus = current["status"] as? JSON
                     else { continue }
+                    liveStatus = currentStatus
                     activity = ThreadDecoder.activity(currentStatus, turn: turn)
+                }
+                if activity == .activeUnverified, (liveStatus["activeFlags"] as? [String])?.isEmpty == true,
+                   turn["status"] as? String == "inProgress" { activity = .running }
+                var input = Observation.Input.unavailable
+                if requireIdleQueues || activity == .exhausted(willRetry: false, terminal: true) {
+                    let queue = try? await request("thread/queue/list", ["threadId": id, "limit": 1])
+                    if requireIdleQueues, (queue?["data"] as? [Any])?.isEmpty != true { throw CodexIssue.ownership }
+                    if let data = queue?["data"] as? [Any], !data.isEmpty { input = .queued }
                 }
                 let sample = Observation(
                     target: target, turn: turnID, activity: activity,
