@@ -33,9 +33,12 @@ test -d "$contents/Resources/LongRun_LongRun.bundle"
 cmp "$contents/Resources/ThirdPartyNotices.txt" ThirdPartyNotices.txt
 cmp "$contents/Info.plist" Resources/Info.plist
 test "$(readlink "$point/Applications")" = "/Applications"
-cmp "$point/使用说明.txt" Resources/QuickStart.zh-Hans.txt
+test -s "$contents/Resources/LongRun.icns"
+test -s "$point/.background/background.tiff"
+test ! -e "$contents/Resources/QuickStart.zh-Hans.txt"
+test ! -e "$point/使用说明.txt"
 test ! -e "$point/LongRun Demo.app"
-echo "PASS read-only DMG layout, app signature and instructions"
+echo "PASS read-only DMG with app signature, drag-to-install background and Applications link"
 if [[ "$startup" == 1 ]]; then
     Scripts/probe-menu.sh "$contents/MacOS/LongRun"
 fi
