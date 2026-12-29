@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from releases import Conflict, Releases
 from datetime import datetime, timezone, timedelta
 import asyncio
 import base64
@@ -140,6 +141,8 @@ class Skins:
         self.root.mkdir(parents=True, exist_ok=True)
         self.key = key
         self.token = token
+        self.agent_tokens = {scope: os.getenv("LONGRUN_AGENT_" + scope.upper()) for scope in ("skins", "releases")}
+        self.releases = Releases(os.environ["LONGRUN_RELEASE_DIR"]) if os.getenv("LONGRUN_RELEASE_DIR") else None
         self.lock = threading.Lock()
         self.state = self.root / "catalog.json"
         if not self.state.exists():
@@ -337,6 +340,12 @@ class Skins:
                 fields.get("authorization", ""), "Bearer " + self.token
             )
         )
+        scope = "releases" if path in ("/releases", "/releases/upload") else "skins"
+        agent = self.agent_tokens[scope]
+        automated = bool(agent and secrets.compare_digest(
+            fields.get("authorization", ""), "Bearer " + agent
+        ) and path != "/metrics")
+        admin = admin or automated
         status, mime, data = "200 OK", "application/json", b"{}"
         try:
             if path == "/admin" and method == "GET":
@@ -344,6 +353,15 @@ class Skins:
                     "text/html; charset=utf-8",
                     (HERE / "skin-admin.html").read_bytes(),
                 )
+            elif scope == "releases":
+                if not admin:
+                    status = "401 Unauthorized"
+                elif not self.releases:
+                    status = "503 Service Unavailable"
+                else:
+                    data = encode(await self.releases.handle(
+                        method, path, length, reader, "agent" if automated else "admin"
+                    ))
             elif path == "/events" and method == "POST":
                 require(
                     0 < length <= 512
@@ -365,10 +383,16 @@ class Skins:
                 mime, data = await asyncio.to_thread(
                     self.request, method, path, admin, body
                 )
+        except Conflict as error:
+            status, data = "409 Conflict", encode({"error": str(error)})
+        except (TimeoutError, asyncio.IncompleteReadError):
+            status = "408 Request Timeout"
         except FileNotFoundError:
             status = "404 Not Found"
         except (ValueError, TypeError, AttributeError, KeyError, zlib.error):
             status = "400 Bad Request"
+            if scope == "releases":
+                data = encode({"error": "版本、策略或安装包无效，请检查后重试。"})
         writer.write(
             f"HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {len(data)}\r\nConnection: close\r\n\r\n".encode()
         )

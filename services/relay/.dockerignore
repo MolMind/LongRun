@@ -8,4 +8,5 @@
 !skins/*.mp4
 !skin-admin.html
 !skins.py
+!releases.py
 !server.py

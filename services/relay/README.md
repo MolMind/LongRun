@@ -110,3 +110,9 @@ services/relay/.venv/bin/python -m unittest discover -s services/relay/tests
 services/relay/.venv/bin/python Scripts/skin-demo.py --check
 Scripts/verify.sh
 ```
+
+## 版本管理与 Agent 接口
+
+登录管理后台，选择「版本管理」即可上传 DMG、修改最低支持构建号、切换强制更新、取消待发布任务或查看历史。签名在发布 Mac 上自动完成。部署与命令见[版本与皮肤发布](../../docs/guide/mac-updates.md)。
+
+Agent 使用独立 Bearer 令牌。版本权限可访问 `GET /v1/skins/releases`、`POST /v1/skins/releases/upload`（原始 DMG）、`POST /v1/skins/releases`（JSON，action 为 release、policy 或 cancel）。皮肤权限可调用 manage、upload 和素材预览。两者均无数据统计权限。发布队列以 base 校验线上 revision、新包以 sha256 锁定已上传内容，取消任务还要匹配 pending.revision。状态冲突返回 409。

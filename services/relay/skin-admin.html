@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
-<title>皮肤管理 · LongRun</title>
+<title>发布管理 · LongRun</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f4f4f1;color:#212422;font:14px/1.55 system-ui,sans-serif}
 main,header,footer,.row{display:flex;align-items:center;gap:12px}header,footer{padding:18px 3vw}
@@ -32,11 +32,19 @@ footer{position:sticky;bottom:0;background:#f4f4f1f5;min-height:52px}#notice{mar
 #rank progress{accent-color:#48725d;flex:1;min-width:40px}
 #metrics table{width:100%;white-space:nowrap;text-align:left;border-spacing:10px}
 #metrics th{font-size:13px;color:#686c69}
+#releases{flex:1;min-width:0;background:#fff;padding:clamp(16px,3vw,32px);border-radius:20px}
+#releases .row{flex-wrap:wrap}#releases input,#releases select{display:block;background:#f4f5f3;margin:6px 0;width:100%}
+#releases label{min-width:138px}#releases form{border-block:1px solid #e6e8e4;padding:20px 0;margin:20px 0}
+#releases input[type=checkbox]{display:inline;width:auto;margin-right:6px;accent-color:#297452}
+#releases .summary{background:#f2f6f2;border-radius:14px;padding:16px;overflow-wrap:anywhere}
+#releases table{width:100%;text-align:left;white-space:nowrap;border-spacing:0 12px}
+#releases th{font-weight:500;color:#686c69}#releases a{color:#256b50}
+#releases progress{width:100%;accent-color:#297452}#releases p{overflow-wrap:anywhere}
 </style>
 <header><b>LongRun</b><small class="grow">管理后台</small><button id="logout" hidden>退出</button></header>
 <form id="login"><h1>登录管理后台</h1><label>管理令牌<input type="password" id="token" required autocomplete="off"></label><button class="primary">进入工作台</button></form>
 <main hidden>
-<aside><p>运营</p><button id="stats">数据统计</button><p>市场</p><div id="filters"></div><p>操作</p><button id="add">＋ 新建皮肤</button><button id="refresh">刷新目录</button></aside>
+<aside><p>运营</p><button id="versions">版本管理</button><button id="stats">数据统计</button><p>市场</p><div id="filters"></div><p>操作</p><button id="add">＋ 新建皮肤</button><button id="refresh">刷新目录</button></aside>
 <nav><h1>启动皮肤</h1><input id="search" type="search" placeholder="搜索名称、版本说明或 ID"><div id="list"></div></nav>
 <article>
 <div class="row"><h2 class="grow" id="heading"></h2><select id="history" aria-label="历史版本"></select></div>
@@ -61,6 +69,28 @@ footer{position:sticky;bottom:0;background:#f4f4f1f5;min-height:52px}#notice{mar
 <h3>每日明细</h3>
 <div style="overflow:auto;max-height:420px"><table><thead><tr><th>日期</th><th>事件</th><th>客户端</th><th>皮肤</th><th>皮肤版本</th><th>次数</th></tr></thead><tbody id="daily"></tbody></table></div>
 </section>
+<section id="releases" hidden>
+<div class="row"><h1 class="grow">版本管理</h1><button id="syncRelease">刷新状态</button></div>
+<div class="summary" aria-live="polite"><b id="online"></b><p id="policy"></p><small id="queue"></small></div>
+<form id="releaseForm">
+<h2>发布 Mac 客户端</h2>
+<label>更新内容<select id="mode"><option value="release">上传新版安装包</option><option value="policy">调整线上版本策略</option></select></label>
+<div id="package">
+<label>安装包 · 最大 250 MB<input id="archive" type="file" accept=".dmg"></label>
+<div class="row"><label>版本号<input id="releaseVersion" placeholder="0.2.62" pattern="[0-9]+[.][0-9]+[.][0-9]+" required></label>
+<label>构建号<input id="releaseBuild" type="number" min="1" required></label></div>
+</div>
+<div class="row">
+<label>最低支持构建号<input id="floor" type="number" min="1" required></label>
+<label><input id="force" type="checkbox">强制所有旧版更新</label>
+</div>
+<p id="impact"></p>
+<small>构建号取自安装包 CFBundleVersion。签名机只接受与发布 Mac 本地构建一致的安装包。发布成功后官网和自动更新同步生效。</small>
+<progress id="sending" hidden></progress>
+<div class="row" style="margin-top:16px"><button id="submitRelease" class="primary">提交发布</button><button type="button" id="cancelRelease" hidden>取消待发布任务</button></div>
+</form>
+<h2>发布记录</h2><div style="overflow:auto"><table><thead><tr><th>版本</th><th>构建号</th><th>最低构建号</th><th>策略</th><th>来源</th><th>发布时间</th></tr></thead><tbody id="revisions"></tbody></table></div>
+</section>
 </main>
 <footer role="status"><span id="notice"></span></footer>
 <script>
@@ -70,14 +100,17 @@ let token='',state,id='',filter=0,version=0,busy=false
 const urls=new Set()
 function clearImages(){for(const url of urls) URL.revokeObjectURL(url);urls.clear()}
 async function api(route,body){
-  const r=await fetch(base+route,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token},body})
+  const progress=$('#sending')
+  if(route==='releases/upload'){progress.hidden=false;progress.removeAttribute('value')}
+  const r=await fetch(base+route,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token},body}).finally(()=>{progress.hidden=true})
+  if(!r.ok && route.startsWith('releases'))throw Error((await r.json()).error||'版本服务暂时不可用，请刷新重试')
   if(!r.ok)throw Error(r.status===401?'管理令牌无效':'操作失败，请检查素材格式、大小和版本，或刷新目录。')
   return route.startsWith('files/')?r.blob():r.json()
 }
 async function run(fn){
   if(busy)return
   busy=true;$('main').inert=true;$('#notice').textContent='正在处理…'
-  try{await fn();$('#notice').textContent='已同步 · '+Object.keys(state.records).length+' 款皮肤'}
+  try{const message=await fn();$('#notice').textContent=message||'已同步 · '+Object.keys(state.records).length+' 款皮肤'}
   catch(e){$('#notice').textContent=e.message}
   finally{busy=false;$('main').inert=false}
 }
@@ -164,6 +197,9 @@ $('#login').onsubmit=e=>{e.preventDefault();token=$('#token').value.trim();$('#t
 const names={launch:'启动 LongRun',install:'安装',update:'更新',preview:'预览',apply:'应用',play:'启动播放',remove:'卸载'}
 let rows=[],filtered=[]
 function showStats(show){
+  $('#releases').hidden=true
+  $('#versions').classList.remove('selected')
+  clearTimeout(releaseTimer)
   $('nav').hidden=$('article').hidden=show
   $('#metrics').hidden=!show
   $('#stats').classList.toggle('selected',show)
@@ -224,6 +260,80 @@ $('#export').onclick=()=>{
   const a=document.createElement('a')
   a.href=URL.createObjectURL(new Blob(['\uFEFF',csv],{type:'text/csv;charset=utf-8'}))
   a.download='LongRun-'+iso(0)+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+}
+
+let releases,releaseTimer
+function policyPreview(){
+  const next=$('#mode').value==='release'
+  $('#package').hidden=!next
+  for(const el of $('#package').querySelectorAll('input'))el.disabled=!next
+  const target=next?Number($('#releaseBuild').value):releases.current.build
+  const floor=Number($('#floor').value)
+  $('#floor').max=String($('#force').checked?target:target-1)
+  $('#floor').readOnly=$('#force').checked
+  $('#impact').textContent=$('#force').checked?'所有低于构建号 '+target+' 的客户端都必须更新。取消强制后恢复原下限。':
+    '低于构建号 '+floor+' 必须更新，达到下限的旧版本可稍后更新。'
+}
+function showReleases(data){
+  releases=data
+  showStats(false)
+  $('nav').hidden=$('article').hidden=true
+  $('#releases').hidden=false
+  $('#versions').classList.add('selected')
+  const c=data.current,p=data.pending
+  $('#online').textContent='线上版本 '+c.version+' · 构建号 '+c.build
+  $('#policy').textContent=(c.force?'全部旧版强制更新':'按最低版本更新')+' · 最低支持构建号 '+c.minimumBuild
+  $('#queue').textContent=p?(data.error||('等待 Mac 签名 · '+p.version+' · 最低构建号 '+p.minimumBuild)):
+    (data.draft?'有待发布安装包 · SHA-256 '+data.draft.sha256:'官网和客户端已同步')
+  $('#submitRelease').disabled=!!p
+  $('#cancelRelease').hidden=!p
+  $('#floor').value=c.floor
+  $('#releaseBuild').value=c.build+1
+  $('#releaseBuild').min=c.build+1
+  $('#force').checked=c.force
+  $('#mode').value='release'
+  $('#archive').value=$('#releaseVersion').value=''
+  policyPreview()
+  $('#revisions').replaceChildren()
+  for(const r of data.history){
+    const row=$('#revisions').insertRow()
+    const link=document.createElement('a')
+    link.href='/LongRun/updates/LongRun-'+r.version+'.dmg'
+    link.textContent=r.version
+    link.title='SHA-256 '+r.sha256
+    row.insertCell().append(link)
+    for(const v of [r.build,r.minimumBuild,r.force?'强制':'按下限',r.actor,new Date(r.revision).toLocaleString()])row.insertCell().textContent=v
+  }
+  if(p)releaseTimer=setTimeout(loadReleases,10000)
+}
+function loadReleases(){run(async()=>{showReleases(await api('releases'));return '版本状态已刷新'})}
+$('#versions').onclick=$('#syncRelease').onclick=loadReleases
+for(const id of ['mode','floor','force','releaseBuild'])$('#'+id).oninput=policyPreview
+$('#archive').onchange=()=>{
+  const match=$('#archive').files[0]?.name.match(/^LongRun-([0-9]+\.[0-9]+\.[0-9]+)\.dmg$/)
+  if(match)$('#releaseVersion').value=match[1]
+}
+$('#cancelRelease').onclick=()=>{
+  if(confirm('取消当前排队任务？线上版本将保留。'))run(async()=>{
+    showReleases(await api('releases',JSON.stringify({action:'cancel',base:releases.current.revision,revision:releases.pending.revision})))
+    return '已取消发布任务'
+  })
+}
+$('#releaseForm').onsubmit=e=>{
+  e.preventDefault()
+  const c=releases.current,action=$('#mode').value,force=$('#force').checked
+  const job={action,base:c.revision,minimumBuild:Number($('#floor').value),force}
+  const file=$('#archive').files[0]
+  if(action==='release'&&!file&&!releases.draft){$('#notice').textContent='请选择安装包';return}
+  if(!confirm('发布 '+(action==='release'?$('#releaseVersion').value:c.version)+'？'+$('#impact').textContent))return
+  run(async()=>{
+    if(action==='release'){
+      const draft=file?(await api('releases/upload',file)).draft:releases.draft
+      Object.assign(job,{sha256:draft.sha256,version:$('#releaseVersion').value,build:Number($('#releaseBuild').value)})
+    }
+    showReleases(await api('releases',JSON.stringify(job)))
+    return releases.pending?'已提交，签名完成后自动发布':'当前策略已生效'
+  })
 }
 </script>
 </html>

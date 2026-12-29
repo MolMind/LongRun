@@ -7,7 +7,7 @@ RUN if find /wheelhouse -maxdepth 1 -type f -name '*.whl' -print -quit | grep -q
     else \
       pip install --no-cache-dir -r requirements.txt; \
     fi
-COPY server.py skins.py skin-admin.html ./
+COPY server.py releases.py skins.py skin-admin.html ./
 COPY skins ./skins
 ENV LONGRUN_SKIN_DIR=/data/skins
 VOLUME /data

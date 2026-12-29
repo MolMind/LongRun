@@ -7,12 +7,22 @@ import LongRunCore
     static let initialSize = CGSize(width: 1180, height: 760)
     static let smallest = CGSize(width: 860, height: 540)
     let model: PanelModel
+    let updates: ClientUpdate
+
+    var canApplyUpdate: Bool {
+        model.canApplyUpdate
+    }
+
+    private var updateBlocksCommands: Bool {
+        updates.phase == .installing || updates.required
+    }
 
     init(
         model: PanelModel, size: CGSize = ClientWindow.initialSize, highContrast: Bool = false,
-        previewTip: String? = nil
+        previewTip: String? = nil, updates: ClientUpdate = ClientUpdate(enabled: false)
     ) {
         self.model = model
+        self.updates = updates
         super.init(
             contentRect: CGRect(origin: .zero, size: size),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -24,8 +34,10 @@ import LongRunCore
         isRestorable = false
         minSize = Self.smallest
         backgroundColor = .windowBackgroundColor
-        let view = NSHostingView(
-            rootView: ClientView(model: model, highContrast: highContrast).environment(\.previewTip, previewTip))
+        let view = NSHostingView(rootView:
+            ClientView(model: model, highContrast: highContrast)
+                .modifier(UpdateOverlay(updates: updates, model: model))
+                .environment(\.previewTip, previewTip))
         view.sizingOptions = []
         contentView = view
         setContentSize(size)
@@ -109,6 +121,10 @@ import LongRunCore
     }
 
     @objc private func createPool() { model.newPool() }
+    @objc func checkForUpdates() {
+        showClient()
+        updates.check()
+    }
     private var undoEditor: NSTextView? {
         guard let editor = firstResponder as? NSTextView else { return nil }
         // AppKit can automatically refocus a search field when a page appears.
@@ -134,7 +150,7 @@ import LongRunCore
         model.select(Page.allCases[item.tag - 1])
     }
     private var acceptsManagementCommands: Bool {
-        isVisible && !isMiniaturized && (isKeyWindow || NSApp.keyWindow == nil)
+        !updateBlocksCommands && isVisible && !isMiniaturized && (isKeyWindow || NSApp.keyWindow == nil)
             && model.current == .home && model.busy == nil
     }
 
@@ -167,6 +183,9 @@ import LongRunCore
         application.addItem(
             withTitle: "关于 LongRun", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
             keyEquivalent: "")
+        if updates.enabled {
+            application.addItem(withTitle: "检查更新…", action: #selector(checkForUpdates), keyEquivalent: "").target = self
+        }
         application.addItem(.separator())
         application.addItem(withTitle: "隐藏 LongRun", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         application.addItem(withTitle: "退出 LongRun", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")

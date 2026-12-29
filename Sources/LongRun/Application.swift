@@ -77,7 +77,8 @@ import UserNotifications
         let size = CGSize(
             width: max(860, min(ClientWindow.initialSize.width, available.width - 30)),
             height: max(540, min(ClientWindow.initialSize.height, available.height - 30)))
-        let client = ClientWindow(model: panel, size: size)
+        let updates = ClientUpdate(enabled: !panel.demo && !audit)
+        let client = ClientWindow(model: panel, size: size, updates: updates)
         self.client = client
         panel.webLogin.host = client
         client.installMenus()
@@ -127,6 +128,11 @@ import UserNotifications
             return
         }
         DispatchQueue.main.async { [weak self] in self?.openClient() }
+        updates.showRequired = { [weak self] in
+            self?.returnToMenu()
+            self?.openClient()
+        }
+        updates.start()
         if panel.demo {
             ticker = Task { [weak self] in
                 while !Task.isCancelled {
@@ -198,6 +204,14 @@ import UserNotifications
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let client, !client.updates.replaced else { return .terminateNow }
+        if client.updates.phase == .installing { return .terminateCancel }
+        guard client.canApplyUpdate, client.updates.phase == .ready else { return .terminateNow }
+        client.updates.install(restart: false)
+        return .terminateLater
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !audit { openClient() }
         return false
@@ -235,11 +249,16 @@ import UserNotifications
         if NSApp.currentEvent?.type == .rightMouseUp {
             let menu = NSMenu()
             menu.addItem(withTitle: "打开客户端", action: #selector(openClient), keyEquivalent: "").target = self
+            if let client, client.updates.enabled {
+                menu.addItem(withTitle: "检查更新…", action: #selector(ClientWindow.checkForUpdates), keyEquivalent: "").target = client
+            }
             menu.addItem(.separator())
             menu.addItem(withTitle: "退出 LongRun", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
             if let button = item?.button {
                 menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height), in: button)
             }
+        } else if client?.updates.required == true || client?.updates.phase == .installing {
+            openClient()
         } else if let desktop {
             desktop.refit()
             desktop.orderFrontRegardless()
