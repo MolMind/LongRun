@@ -22,11 +22,21 @@ label{display:block;flex:1;min-width:0}#poster{width:100%;max-height:290px;objec
 #controls{flex-wrap:wrap}#slots{display:grid;grid-template-columns:repeat(auto-fit,minmax(186px,1fr));gap:0 14px}
 footer{position:sticky;bottom:0;background:#f4f4f1f5;min-height:52px}#notice{margin:auto} [hidden]{display:none!important}
 @media(max-width:880px){main{display:block}aside,nav{width:100%;max-width:none}aside button{width:auto}nav{max-height:300px;overflow:auto;margin-bottom:14px}nav img{width:76px}}
+#metrics{padding:clamp(14px,2vw,30px);background:white;border-radius:20px;min-width:0;flex:1}
+#metrics .row{flex-wrap:wrap}#metrics input,#metrics select,#metrics button{background:#f4f5f3}
+#metrics label{display:grid;gap:4px;min-width:135px}
+#totals{display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:8px;margin:22px 0}
+#totals div{background:#f6f7f5;border-radius:14px;padding:14px}
+#totals strong{display:block;font-size:24px}
+#rank .row{margin:10px 0}#rank span{width:10em;overflow-wrap:anywhere}
+#rank progress{accent-color:#48725d;flex:1;min-width:40px}
+#metrics table{width:100%;white-space:nowrap;text-align:left;border-spacing:10px}
+#metrics th{font-size:13px;color:#686c69}
 </style>
 <header><b>LongRun</b><small class="grow">管理后台</small><button id="logout" hidden>退出</button></header>
 <form id="login"><h1>登录管理后台</h1><label>管理令牌<input type="password" id="token" required autocomplete="off"></label><button class="primary">进入工作台</button></form>
 <main hidden>
-<aside><p>市场</p><div id="filters"></div><p>操作</p><button id="add">＋ 新建皮肤</button><button id="refresh">刷新目录</button></aside>
+<aside><p>运营</p><button id="stats">数据统计</button><p>市场</p><div id="filters"></div><p>操作</p><button id="add">＋ 新建皮肤</button><button id="refresh">刷新目录</button></aside>
 <nav><h1>启动皮肤</h1><input id="search" type="search" placeholder="搜索名称、版本说明或 ID"><div id="list"></div></nav>
 <article>
 <div class="row"><h2 class="grow" id="heading"></h2><select id="history" aria-label="历史版本"></select></div>
@@ -34,11 +44,23 @@ footer{position:sticky;bottom:0;background:#f4f4f1f5;min-height:52px}#notice{mar
 <form id="edit">
 <div class="row"><label>皮肤 ID<input id="ident" required maxlength="48" pattern="[A-Za-z][A-Za-z0-9_\-]{0,47}"></label><label>渲染模板<select id="template"></select></label></div>
 <div class="row"><label>显示名称<input id="title" required maxlength="24"></label><label>版本说明<input id="edition" required maxlength="24"></label></div>
-<p><small>上传 8 位 RGB / RGBA 非交错 PNG。封面限 2 MB，单张素材限 12 MB。留空沿用当前版本。</small></p>
+<p><small>图片使用 8 位 RGB / RGBA 非交错 PNG，封面限 2 MiB。视频使用单轨静音 H.264 MP4，时长 1–12 秒。单个素材限 12 MiB。留空沿用当前版本。</small></p>
 <div id="slots"></div>
 <div class="row" id="controls"><button class="primary">保存为新草稿</button><button type="button" id="publish">上架</button><button type="button" id="hide">下架</button></div>
 </form>
 </article>
+<section id="metrics" hidden>
+<div class="row"><h1 class="grow">数据统计</h1><button id="reload">刷新</button><button id="export">导出 CSV</button></div>
+<p><small>仅含自愿分享的事件次数，按 UTC 日期汇总，最多显示 90 天。重复操作会重复计数。</small></p>
+<div class="row" id="query">
+<label>开始日期<input type="date" id="from"></label><label>结束日期<input type="date" id="to"></label>
+<label>事件<select id="kind"></select></label><label>客户端版本<select id="build"></select></label>
+</div>
+<div id="totals"></div>
+<h3>皮肤排行</h3><div id="rank"></div>
+<h3>每日明细</h3>
+<div style="overflow:auto;max-height:420px"><table><thead><tr><th>日期</th><th>事件</th><th>客户端</th><th>皮肤</th><th>皮肤版本</th><th>次数</th></tr></thead><tbody id="daily"></tbody></table></div>
+</section>
 </main>
 <footer role="status"><span id="notice"></span></footer>
 <script>
@@ -49,7 +71,7 @@ const urls=new Set()
 function clearImages(){for(const url of urls) URL.revokeObjectURL(url);urls.clear()}
 async function api(route,body){
   const r=await fetch(base+route,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token},body})
-  if(!r.ok)throw Error(r.status===401?'管理令牌无效':'操作失败，请检查图片格式、大小和版本，或刷新目录。')
+  if(!r.ok)throw Error(r.status===401?'管理令牌无效':'操作失败，请检查素材格式、大小和版本，或刷新目录。')
   return route.startsWith('files/')?r.blob():r.json()
 }
 async function run(fn){
@@ -73,7 +95,7 @@ function list(){
   const match=([,r],i)=>i===0||(i===1?r.live>0:i===2?r.live<r.versions.length:!r.live)
   $('#filters').replaceChildren(...['全部皮肤','已上架','待发布','未上架'].map((name,i)=>{
     const b=document.createElement('button');b.textContent=name+' · '+entries.filter(e=>match(e,i)).length
-    b.classList.toggle('selected',filter===i);b.onclick=()=>{filter=i;list();detail()};return b
+    b.classList.toggle('selected',filter===i);b.onclick=()=>{showStats(false);filter=i;list();detail()};return b
   }))
   $('#list').replaceChildren()
   for(const [key,r] of entries){
@@ -86,6 +108,7 @@ function list(){
   }
 }
 function select(key){
+  showStats(false)
   id=key;version=state.records[id]?.versions.length||0;list();detail()
 }
 function detail(){
@@ -107,7 +130,8 @@ function detail(){
 function slots(){
   $('#slots').replaceChildren(...state.slots[$('#template').value].map(k=>{
     const label=document.createElement('label'),f=document.createElement('input')
-    label.textContent=k==='cover'?'封面':k;f.type='file';f.accept='image/png';f.name=k;f.required=!id
+    label.textContent=k==='cover'?'封面':k==='Video'?'启动视频':k
+    f.type='file';f.accept=k==='Video'?'video/mp4':'image/png';f.name=k;f.required=!id
     if(k==='cover')f.onchange=()=>{if(f.files.length){$('#poster').dataset.hash='';preview($('#poster'),f.files[0])}}
     label.append(f);return label
   }))
@@ -137,5 +161,69 @@ function load(){run(async()=>{
 })}
 $('#refresh').onclick=load
 $('#login').onsubmit=e=>{e.preventDefault();token=$('#token').value.trim();$('#token').value='';load()}
+const names={launch:'启动 LongRun',install:'安装',update:'更新',preview:'预览',apply:'应用',play:'启动播放',remove:'卸载'}
+let rows=[],filtered=[]
+function showStats(show){
+  $('nav').hidden=$('article').hidden=show
+  $('#metrics').hidden=!show
+  $('#stats').classList.toggle('selected',show)
+  if(show)$('#filters .selected')?.classList.remove('selected')
+}
+const iso=age=>new Date(Date.now()-age*86400000).toISOString().slice(0,10)
+$('#from').value=iso(6)
+$('#to').value=iso(0)
+$('#kind').add(new Option('全部',''))
+for(const [k,text] of Object.entries(names))$('#kind').add(new Option(text,k))
+function loadStats(){run(async()=>{
+  rows=(await api('metrics')).rows
+  const versions=[...new Set(rows.map(r=>r.app))],previous=$('#build').value
+  $('#build').replaceChildren(new Option('全部',''),...versions.map(v=>new Option(v,v)))
+  if(versions.includes(previous))$('#build').value=previous
+  showStats(true)
+  renderStats()
+})}
+function fields(r){
+  const name=state.records[r.skin]?.versions[r.version-1]?.name
+  return [r.day,names[r.event],r.app,name||r.skin||'—',r.version||'—',r.total]
+}
+function renderStats(){
+  const from=$('#from').value,to=$('#to').value,event=$('#kind').value,build=$('#build').value
+  filtered=rows.filter(r=>(!from||r.day>=from)&&(!to||r.day<=to)&&(!event||event===r.event)&&(!build||build===r.app))
+  const totals={},rank=new Map()
+  for(const r of filtered){
+    totals[r.event]=(totals[r.event]||0)+r.total
+    if(r.skin)rank.set(r.skin,(rank.get(r.skin)||0)+r.total)
+  }
+  $('#totals').replaceChildren()
+  for(const [k,name] of Object.entries(names)){
+    if(event&&event!==k)continue
+    const box=document.createElement('div'),value=document.createElement('strong')
+    value.textContent=(totals[k]||0).toLocaleString()
+    box.append(name,value);$('#totals').append(box)
+  }
+  const sorted=[...rank].sort((a,b)=>b[1]-a[1])
+  $('#rank').textContent=sorted.length?'':from&&to&&from>to?'开始日期不能晚于结束日期':'暂无皮肤事件'
+  for(const [key,count] of sorted.slice(0,10)){
+    const line=document.createElement('div'),label=document.createElement('span'),bar=document.createElement('progress')
+    line.className='row';label.textContent=state.records[key]?.versions.at(-1)?.name||key
+    bar.max=sorted[0][1];bar.value=count;line.append(label,bar,String(count));$('#rank').append(line)
+  }
+  $('#daily').replaceChildren()
+  for(const r of filtered){
+    const tr=$('#daily').insertRow()
+    for(const value of fields(r))tr.insertCell().textContent=value
+  }
+  $('#export').disabled=!filtered.length
+}
+$('#query').onchange=renderStats
+$('#stats').onclick=$('#reload').onclick=loadStats
+$('#export').onclick=()=>{
+  const cell=x=>{const t=String(x);return '"'+(/^[\s=+@-]/.test(t)?"'":"")+t.replaceAll('"','""')+'"'}
+  const csv=[['日期 UTC','事件','客户端','皮肤','皮肤版本','次数'],...filtered.map(fields)]
+    .map(row=>row.map(cell).join(',')).join('\r\n')
+  const a=document.createElement('a')
+  a.href=URL.createObjectURL(new Blob(['\uFEFF',csv],{type:'text/csv;charset=utf-8'}))
+  a.download='LongRun-'+iso(0)+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+}
 </script>
 </html>

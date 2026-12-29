@@ -46,12 +46,13 @@ extension PanelModel {
     func guardQuota(_ task: Conversation) -> (remaining: Double?, tip: String) {
         let pool = book.pool(journal.state.records[task.id]?.poolID)
         let scope = pool.map { TaskScope.pool($0.id) } ?? profile(for: task).map { TaskScope.single($0.id) }
-        let members = pool.map { subscriptionMembers(in: $0.id) } ?? scope?.candidates(profiles) ?? []
-        let remaining = scope?.remainingPercent(in: members, at: now)
+        let members = pool.map { subscriptionMembers(in: $0.id) } ?? profiles
+        let averages = scope?.quotaAverages(in: members, at: now)
+        let remaining = averages?.remainingPercent()
         let quota = remaining.map { "可用额度 " + QuotaBar(percent: $0).value } ?? "额度未知"
         var lines = [task.status.label + " · " + quota]
-        let short = averageRemaining(in: members, minutes: 300)
-        let week = averageRemaining(in: members, minutes: 10080)
+        let short = averages?.remainingPercent(minutes: 300)
+        let week = averages?.remainingPercent(minutes: 10080)
         if short != nil || week != nil {
             func percent(_ value: Double?) -> String { value.map { QuotaBar(percent: $0).value } ?? "—" }
             let label = pool == nil ? "剩余" : "平均剩余"
@@ -142,8 +143,10 @@ struct GuardCodexCard: View {
     }
 
     var body: some View {
-        let quota = model.poolQuota(pool)
         let binding = model.journal.state.guards[pool.id]
+        let quota = binding?.isMonitor == true
+            ? QuotaSummary(remaining: harnessProfile?.current(at: model.now)?.limiting?.remaining, tip: "当前主窗口账号剩余额度")
+            : model.poolQuota(pool)
         VStack(alignment: .leading, spacing: 15) {
             HStack(spacing: 6) {
                 SessionStatusDots(model: model, sessions: sessions)
@@ -182,7 +185,15 @@ struct GuardCodexCard: View {
                     .buttonStyle(.plain).font(.label(12)).foregroundStyle(Color.muted)
                     .padding(.horizontal, 10).frame(height: 28).background(Color.subtle, in: Capsule())
                     .operationTip(.stopGuard).accessibilityIdentifier("guard.codex.stop")
-                if status == .disconnected || model.rotationNotes[pool.id] != nil || harnessProfile?.current(at: model.now)?.lowForGuard == true {
+                if binding?.isMonitor == true, harnessProfile?.source == .linkedCodex {
+                    Text("只读").font(.label(12)).foregroundStyle(Color.muted)
+                        .longTip("在账号页完成网页授权后可启用续跑")
+                } else if binding?.isMonitor == true {
+                    Button("启用续跑") { model.recoverGuard(pool.id) }
+                        .buttonStyle(.plain).font(.label(12)).foregroundStyle(Color.brand)
+                        .disabled(model.busy != nil).longTip("重开 Codex 并连接守护服务")
+                        .accessibilityIdentifier("guard.codex.enable")
+                } else if status == .disconnected || model.rotationNotes[pool.id] != nil || harnessProfile?.current(at: model.now)?.lowForGuard == true {
                     Button("恢复") { model.recoverGuard(pool.id) }
                         .buttonStyle(.plain).font(.label(12)).foregroundStyle(Color.brand)
                         .disabled(model.busy != nil).longTip("重新检查额度并恢复守护")
@@ -194,7 +205,7 @@ struct GuardCodexCard: View {
                     GuardRing(model: model, status: status, remaining: quota.remaining, granted: binding?.granted)
                         .longTip(quota.tip)
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(runningCount > 0 ? "\(runningCount) 个会话正在运行" : "\(sessions.count) 个守护会话")
+                        Text(binding?.isMonitor == true ? "仅监控额度" : runningCount > 0 ? "\(runningCount) 个会话正在运行" : "\(sessions.count) 个守护会话")
                             .font(.heading(16))
                     }
                 }

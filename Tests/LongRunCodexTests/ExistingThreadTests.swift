@@ -67,7 +67,7 @@ import Testing
     ) async throws {
         guard env.test, env.store == "file" else { throw CodexIssue.isolated }
         let process = Process()
-        process.executableURL = try Installation().cli
+        process.executableURL = try await Installation.checked().cli
         process.arguments = ["app-server", "--listen", "stdio://"]
         process.environment = env.environment
         process.currentDirectoryURL = env.work

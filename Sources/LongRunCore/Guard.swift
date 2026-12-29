@@ -162,6 +162,9 @@ package struct GuardRecord: Codable, Sendable, Equatable {
     /// Start of the currently running turn. This is separate from `granted`,
     /// which records when the session entered the guard.
     package private(set) var runningSince: Date?
+    /// Only the latest observation can supply a turn for a phone action.
+    /// An older journal has no such authority until it is observed again.
+    package private(set) var observedTurn: String?
     private var lastTerminal: Date?
     // A disconnect alone proves nothing. Older journals omit this evidence.
     private var lastTurnClosed: Bool?
@@ -230,11 +233,13 @@ package struct GuardRecord: Codable, Sendable, Equatable {
 
     package mutating func disconnect() {
         guard !invalidated else { return }
+        observedTurn = nil
         status = failure?.intent != nil ? .uncertain : .disconnected
     }
 
     package mutating func invalidate() {
         cancel()
+        observedTurn = nil
         invalidated = true
         status = .changed
     }
@@ -255,6 +260,7 @@ package struct GuardRecord: Codable, Sendable, Equatable {
         let previousClose = closedTurn
         closedTurn = nil
         lastTurnClosed = nil
+        observedTurn = nil
         guard !sample.turn.isEmpty else { status = .unknown; return }
         if let pending = failure, let intent = pending.intent {
             if sample.turn != pending.turn && sample.receipt == intent && sample.activity != .unknown {
@@ -268,6 +274,7 @@ package struct GuardRecord: Codable, Sendable, Equatable {
             }
         }
         if let pending = failure, sample.turn != pending.turn { cancel() }
+        if sample.input != .queued, sample.input != .editing { observedTurn = sample.turn }
         lastObservation = sample.time
         if sample.activity == .running {
             if status != .running { runningSince = sample.time }

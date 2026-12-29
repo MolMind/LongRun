@@ -70,7 +70,7 @@ struct PoolPage: View {
                             .task(id: model.spotlight) {
                                 guard let id = model.spotlight else { return }
                                 do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
-                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                                withAnimation(reduceMotion || model.snapshot ? nil : .easeInOut(duration: 0.24)) {
                                     reader.scrollTo(id, anchor: .trailing)
                                 }
                                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
@@ -96,7 +96,7 @@ struct PoolPage: View {
         guard let index = direction > 0 ? shown.last : shown.first else { return }
         let next = index + direction
         guard pools.indices.contains(next) else { return }
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+        withAnimation(reduceMotion || model.snapshot ? nil : .easeInOut(duration: 0.18)) {
             reader.scrollTo(pools[next].id, anchor: direction > 0 ? .trailing : .leading)
         }
     }

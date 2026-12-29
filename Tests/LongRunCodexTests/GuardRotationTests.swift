@@ -36,11 +36,14 @@ import LongRunCore
 }
 
 @MainActor struct GuardRotationTests {
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["LONGRUN_TEST_CODEX"] == "1"), arguments: [true, false])
-    func liveRotation(main: Bool) async throws {
+    enum Window: CaseIterable, Sendable { case main, legacy, stable }
+
+    @Test(.serialized, .enabled(if: ProcessInfo.processInfo.environment["LONGRUN_TEST_CODEX"] == "1"), arguments: Window.allCases)
+    func liveRotation(window: Window) async throws {
+        let main = window == .main
         let pool = ResourcePool(name: "test")
         var original: Backend?
-        try await FakeProvider.withThread(guardIndex: pool.environmentID, onBackend: { original = $0 }) { service, env, owner, monitor, id in
+        try await FakeProvider.withThread(guardIndex: pool.environmentID, stableInstance: window == .stable, onBackend: { original = $0 }) { service, env, owner, monitor, id in
             let other = try ProfileHome(id: UUID(), testingIn: env.folder.deletingLastPathComponent().deletingLastPathComponent())
             try FileManager.default.copyItem(at: env.home.appending(path: "config.toml"), to: other.home.appending(path: "config.toml"))
             func profile(_ home: ProfileHome, _ user: String, _ quota: Double) -> Profile {
@@ -71,7 +74,7 @@ import LongRunCore
             try state.attach(event.target, to: pool.id, at: Date())
             state.records[event.target.id]?.observe(event)
             try #require(state.canRotate(pool: pool, account: a, host: "host", observed: events, at: Date()))
-            let probe = try Backend(other, installation: Installation(), standby: true, guardIndex: pool.environmentID)
+            let probe = try await Backend(other, installation: Installation.checked(), standby: true, guardIndex: pool.environmentID)
             do {
                 let reader = try CodexConnection(standby: probe)
                 defer { reader.close() }
@@ -82,17 +85,22 @@ import LongRunCore
             await probe.stop()
             try await source.stopForRotation(events, source: a, validate: {})
             service.hold = nil
-            if main {
+            if window != .legacy {
                 let first = try #require(original)
                 owner.close()
                 monitor.close()
                 await first.stop()
                 try #require(!first.running)
             }
-            let backend = try Backend(other, installation: Installation(), guardIndex: pool.environmentID)
+            let runtime = try window == .stable ? ProfileHome(instance: pool.environmentID, account: other) : other
+            if window == .stable {
+                #expect(runtime.home == env.home && runtime.window == env.window)
+                #expect(runtime.lock != env.lock && runtime.instanceLock == env.instanceLock)
+            }
+            let backend = try await Backend(runtime, installation: Installation.checked(), guardIndex: pool.environmentID)
             do {
                 try await backend.ready()
-                let link = try CodexConnection(other, endpoint: backend.endpoint)
+                let link = try CodexConnection(runtime, endpoint: backend.endpoint)
                 defer { link.close() }
                 try await link.connect()
                 try #require(try await link.isSignedOut())

@@ -25,7 +25,7 @@ import QuartzCore
         self.queue = queue
         let d = MTLRenderPipelineDescriptor()
         d.vertexFunction = lib.makeFunction(name: "vertexMain")
-        let fragment: String = switch theme {
+        let fragment: String? = switch theme {
         case .dragon, .whale: "dragon"
         case .eyes: "eyes"
         case .eclipse: "eclipse"
@@ -33,7 +33,10 @@ import QuartzCore
         case .crows: "crows"
         case .meadow: "meadow"
         case .daisy: "daisy"
+        case .iMiss: "iMiss"
+        case .video: nil
         }
+        guard let fragment else { return nil }
         d.fragmentFunction = lib.makeFunction(name: fragment)
         d.colorAttachments[0].pixelFormat = .bgra8Unorm
         guard let pipe = try? device.makeRenderPipelineState(descriptor: d),
@@ -90,6 +93,11 @@ import QuartzCore
                 let bounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
                 context.textPosition = CGPoint(x: CGFloat(w) / 2 - bounds.midX, y: CGFloat(h) - centerY - bounds.midY)
                 CTLineDraw(line, context)
+            }
+            if theme == .iMiss {
+                draw("Codex", font: "ChalkboardSE-Bold", size: 488, tracking: 6, centerY: 218)
+                draw("欢迎回来，漂泊者", font: "HannotateSC-W7", size: 137, tracking: 15, centerY: 588)
+                return monoTexture(device, w, h, data)
             }
             if theme == .daisy {
                 draw("Codex", font: "AvenirNext-Heavy", size: 447, tracking: -9, centerY: 224)

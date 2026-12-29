@@ -58,7 +58,10 @@ import UserNotifications
                 self, selector: #selector(codexChanged), name: NSWorkspace.didActivateApplicationNotification, object: nil)
             NSWorkspace.shared.notificationCenter.addObserver(
                 self, selector: #selector(codexChanged), name: NSWorkspace.didTerminateApplicationNotification, object: nil)
+            NSWorkspace.shared.notificationCenter.addObserver(
+                self, selector: #selector(codexChanged), name: NSWorkspace.didLaunchApplicationNotification, object: nil)
             panel.skins.observeLaunches()
+            panel.skins.library.record(.launch)
             panel.updateForeground()
             panel.restorePhoneConnections()
         }
@@ -187,6 +190,10 @@ import UserNotifications
               app.bundleIdentifier == Installation.bundleID else { return }
         model?.updateForeground(note.name == NSWorkspace.didActivateApplicationNotification ? app : nil)
         model?.refreshCodexChoices()
+        if note.name != NSWorkspace.didActivateApplicationNotification {
+            model?.recognizedMain = nil
+            Task { [weak self] in await self?.model?.tick(force: true) }
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

@@ -14,11 +14,25 @@ package struct CodexGuard: Codable, Sendable, Equatable, Identifiable {
     package var accountID: UUID?
     package let granted: Date
     package let authorization: UUID
+    // Older guards already had control permission. A native observation can
+    // only be upgraded by a new, explicit authorization on this Mac.
+    private var monitorOnly: Bool?
+    // A user can stop a single conversation for the lifetime of the guard.
+    // Rotation changes the account and host, but not the project or thread.
+    fileprivate var excluded: Set<String>?
+    fileprivate func exclusion(_ target: Target) -> String {
+        PrivateFiles.fingerprint("excluded", target.workspace, target.thread)
+    }
+    private var phoneSwitch: Bool?
+    package var permitsPhoneSwitch: Bool { !isMonitor && environment == .daily && phoneSwitch == true }
+    fileprivate mutating func permitPhoneSwitch(_ enabled: Bool) { phoneSwitch = enabled ? true : nil }
+
+    package var isMonitor: Bool { monitorOnly == true }
     package var id: UUID { poolID }
 
     package init(
         poolID: UUID, environmentID: UUID? = nil, environment: Target.Environment, host: String, account: String,
-        accountID: UUID? = nil, granted: Date
+        accountID: UUID? = nil, granted: Date, monitorOnly: Bool = false
     ) {
         self.poolID = poolID
         self.environmentID = environmentID
@@ -27,6 +41,7 @@ package struct CodexGuard: Codable, Sendable, Equatable, Identifiable {
         self.account = account
         self.accountID = accountID
         self.granted = granted
+        self.monitorOnly = monitorOnly ? true : nil
         authorization = UUID()
     }
 }
@@ -80,7 +95,7 @@ package struct WatchState: Codable, Sendable, Equatable {
 
     package mutating func bindCodex(
         pool: UUID, environmentID: UUID? = nil, environment: Target.Environment, host: String, account: String,
-        accountID: UUID? = nil, at time: Date
+        accountID: UUID? = nil, at time: Date, monitorOnly: Bool = false
     ) throws {
         guard !host.isEmpty, !account.isEmpty, guards[pool] == nil,
               environment != .daily || !guards.values.contains(where: { $0.environment == .daily }) else {
@@ -88,23 +103,28 @@ package struct WatchState: Codable, Sendable, Equatable {
         }
         guards[pool] = CodexGuard(
             poolID: pool, environmentID: environmentID, environment: environment, host: host, account: account,
-            accountID: accountID, granted: time)
+            accountID: accountID, granted: time, monitorOnly: monitorOnly)
     }
 
     package mutating func switchCodex(
-        pool: UUID, accountID: UUID, account: String, host: String
+        pool: UUID, accountID: UUID, account: String, host: String, enableControl: Bool = false
     ) throws {
-        guard var binding = guards[pool] else { throw PoolIssue.apiGuardConflict }
-        binding.accountID = accountID
-        binding.account = account
-        binding.host = host
-        binding = CodexGuard(
+        guard let binding = guards[pool] else { throw PoolIssue.apiGuardConflict }
+        var updated = CodexGuard(
             poolID: binding.poolID, environmentID: binding.environmentID, environment: binding.environment == .daily ? .daily : .isolated(accountID), host: host,
-            account: account, accountID: accountID, granted: binding.granted)
-        guards[pool] = binding
+            account: account, accountID: accountID, granted: binding.granted, monitorOnly: binding.isMonitor && !enableControl)
+        updated.excluded = binding.excluded
+        updated.permitPhoneSwitch(binding.permitsPhoneSwitch)
+        guards[pool] = updated
         for id in records.keys where records[id]?.poolID == pool {
             records[id]?.disconnect()
         }
+    }
+
+    package mutating func allowPhoneSwitch(_ enabled: Bool, for binding: CodexGuard) throws {
+        guard guards[binding.poolID] == binding, !binding.isMonitor, binding.environment == .daily,
+              binding.environmentID != nil else { throw PoolIssue.outdated }
+        guards[binding.poolID]?.permitPhoneSwitch(enabled)
     }
 
     // Closed tabs retain their binding across a switch. stopForRotation separately
@@ -126,7 +146,7 @@ package struct WatchState: Codable, Sendable, Equatable {
     /// turns in this snapshot may be interrupted by the handoff.
     package func canRotate(pool: ResourcePool, account: Profile, host: String, observed: [Observation], at now: Date, manualRecovery: Bool = false) -> Bool {
         guard pool.mode == .codex, account.poolID == pool.id, account.source == nil,
-            let binding = guards[pool.id], binding.accountID == account.id,
+            let binding = guards[pool.id], !binding.isMonitor, binding.accountID == account.id,
             binding.environmentID == pool.environmentID, (binding.environment == .isolated(account.id) || binding.environment == .daily),
             binding.host == host, binding.account == account.account,
             account.current(at: now)?.lowForGuard == true,
@@ -170,7 +190,8 @@ package struct WatchState: Codable, Sendable, Equatable {
     package mutating func attach(_ target: Target, to pool: UUID, at time: Date) throws {
         guard target.identified, records[target.id] == nil,
             !muted.contains(target.id),
-            let binding = guards[pool], binding.environment == target.environment,
+            let binding = guards[pool], !binding.isMonitor, binding.environment == target.environment,
+            binding.excluded?.contains(binding.exclusion(target)) != true,
             binding.host == target.host, binding.account == target.account
         else { throw PoolIssue.unknown }
         grant(target, at: time)
@@ -185,25 +206,85 @@ package struct WatchState: Codable, Sendable, Equatable {
 
     package mutating func revoke(_ target: Target) {
         finishSample(target.id)
-        if let cursor = records.removeValue(forKey: target.id)?.meter, case .isolated = target.environment {
+        let record = records.removeValue(forKey: target.id)
+        if let cursor = record?.meter, case .isolated = target.environment {
             rememberWindowUsage(cursor, for: target.windowUsageID)
         }
-        if case .isolated = target.environment { muted.insert(target.id) }
+        if let pool = record?.poolID, var guardEntry = guards[pool] {
+            var excluded = guardEntry.excluded ?? []
+            excluded.insert(guardEntry.exclusion(target))
+            guardEntry.excluded = excluded
+            guards[pool] = guardEntry
+        } else if case .isolated = target.environment { muted.insert(target.id) }
     }
     package mutating func pause(_ id: String, changed: Bool = false) {
         finishSample(id)
         if changed { records[id]?.invalidate() } else { records[id]?.disconnect() }
     }
+    // A pause and a subsequent explicit resume are distinct actions. A new
+    // turn, however, can only be started once from a given predecessor, even
+    // across account changes, re-pairing, or a lost operation receipt.
+    private func controlKey(_ target: Target, turn: String, interrupt: Bool) -> String {
+        PrivateFiles.fingerprint(interrupt ? "pause" : "rotation", target.workspace, target.thread, turn)
+    }
+
+    package func phoneControlAvailable(_ target: Target, turn: String, interrupt: Bool) -> Bool {
+        guard !turn.isEmpty, target.identified, let record = records[target.id], record.target == target,
+              let pool = record.poolID, let binding = guards[pool], !binding.isMonitor,
+              binding.host == target.host, binding.account == target.account, binding.environment == target.environment,
+              record.observedTurn == turn, record.failure == nil else { return false }
+        switch record.status {
+        case .running: guard interrupt else { return false }
+        case .cancelled, .resting, .completed, .ended: guard !interrupt else { return false }
+        default: return false
+        }
+        return !submitted.contains(controlKey(target, turn: turn, interrupt: interrupt))
+            && (interrupt || !submitted.contains(PrivateFiles.fingerprint(target.id, turn)))
+    }
+
+    package mutating func claimPhoneControl(_ target: Target, turn: String, interrupt: Bool) throws {
+        guard phoneControlAvailable(target, turn: turn, interrupt: interrupt) else { throw PoolIssue.outdated }
+        submitted.insert(controlKey(target, turn: turn, interrupt: interrupt))
+    }
+
     mutating func prepare(_ target: Target, latest: Observation, reading: Reading, now: Date) -> Continuation? {
         let key = PrivateFiles.fingerprint(target.id, latest.turn)
-        guard !submitted.contains(key) else {
+        let continuationKey = controlKey(target, turn: latest.turn, interrupt: false)
+        guard !submitted.contains(key), !submitted.contains(continuationKey) else {
             records[target.id]?.suppressReplay()
             return nil
         }
         guard let result = records[target.id]?.prepare(latest, reading: reading, now: now) else { return nil }
         submitted.insert(key)
+        submitted.insert(continuationKey)
         return result
     }
+    // Persist one claim per actual interrupted turn, independent of the
+    // changing host, login and operation UUID. A lost acknowledgement must
+    // survive a controller restart and cannot authorize a second submission.
+    package func checkRotationClaims(_ events: [Observation], binding: CodexGuard) throws -> Set<String> {
+        guard guards[binding.poolID] == binding, !binding.isMonitor else { throw PoolIssue.outdated }
+        var keys = Set<String>()
+        for event in events {
+            let target = event.target
+            guard event.requiresHandoff, !event.turn.isEmpty, target.identified,
+                  target.host == binding.host, target.account == binding.account,
+                  target.environment == binding.environment, records[target.id]?.poolID == binding.poolID else {
+                throw PoolIssue.outdated
+            }
+            let key = controlKey(target, turn: event.turn, interrupt: false)
+            guard !submitted.contains(key), !submitted.contains(PrivateFiles.fingerprint(target.id, event.turn)),
+                  !submitted.contains(controlKey(target, turn: event.turn, interrupt: true)),
+                  keys.insert(key).inserted else { throw PoolIssue.outdated }
+        }
+        return keys
+    }
+
+    package mutating func claimRotation(_ events: [Observation], binding: CodexGuard) throws {
+        let keys = try checkRotationClaims(events, binding: binding)
+        submitted.formUnion(keys)
+    }
+
     package mutating func notifyOnce(_ kind: Notice, target: Target, event: String) -> Bool {
         guard !event.isEmpty, records[target.id] != nil else { return false }
         return notices.insert(PrivateFiles.fingerprint(kind.rawValue, target.id, event)).inserted

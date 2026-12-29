@@ -12,8 +12,6 @@ import Testing
     var flags = [String]()
     var exhausted = false
     var queued = false
-    var saved = true
-    var changed = false
     var actions = [String]()
     override func request(_ method: String, _ params: JSON = [:], timeout: Int = 18) async throws -> JSON {
         if let id = params["threadId"] as? String { #expect(id == thread) }
@@ -21,10 +19,6 @@ import Testing
         case "account/read":
             if user.isEmpty { return ["account": NSNull()] }
             return ["account": ["type": "chatgpt"], "userId": user, "workspaceRouting": ["chatgptAccountId": "team"]]
-        case "accountSession/list":
-            if !saved { return [:] }
-            return ["supportsChatgptAccountSwitching": true, "sessions": [
-                ["userId": "next", "sessionId": "saved", "workspaces": [["accountId": "team"]]] as JSON]]
         case "thread/loaded/list": return ["data": [thread]]
         case "thread/list", "thread/read":
             let status: JSON = method == "thread/list" ? ["type": "notLoaded"] :
@@ -44,9 +38,6 @@ import Testing
         case "turn/interrupt":
             #expect(params["turnId"] as? String == turn)
             active = false
-        case "accountSession/switch": user = changed ? "unexpected" : "next"
-        case "account/logout": user = ""
-        case "account/login/start": actions.append(method); throw CodexIssue.rejected
         case "thread/resume": actions.append(method); return ["thread": ["id": thread]]
         case "turn/start":
             #expect((params["input"] as? [JSON])?.isEmpty == true)
@@ -116,12 +107,14 @@ import Testing
         let link = HandoffLink(stream: Stdio(configure: Process()), readOnly: false)
         defer { link.close() }
         let selected = try await link.activeMainTurns()
-        try await link.handoff(selected, to: link.target, open: { _ in false }, validate: {})
-        #expect(link.actions == ["turn/interrupt", "accountSession/switch", "thread/resume", "turn/start"])
+        try await link.interruptMain(selected, validate: {})
+        link.user = "next"
+        try await link.resumeMain(selected, to: link.target, validate: {})
+        #expect(link.actions == ["turn/interrupt", "thread/resume", "turn/start"])
         await #expect(throws: CodexIssue.mainChanged) {
-            try await link.handoff(selected, to: link.target, open: { _ in false }, validate: {})
+            try await link.resumeMain(selected, to: link.target, validate: {})
         }
-        #expect(link.actions.count == 4)
+        #expect(link.actions.count == 3)
     }
 
     @Test func reopensRegularSwitchWithoutStartingANewTurn() async throws {
@@ -140,26 +133,28 @@ import Testing
         let selected = try await link.activeMainTurns()
         link.queued = true
         await #expect(throws: CodexIssue.mainChanged) {
-            try await link.handoff(selected, to: link.target, open: { _ in false }, validate: {})
+            try await link.interruptMain(selected, validate: {})
         }
         #expect(link.actions.isEmpty)
         link.queued = false
-        link.changed = true
-        await #expect(throws: CodexIssue.mainInterrupted) {
-            try await link.handoff(selected, to: link.target, open: { _ in false }, validate: {})
+        try await link.interruptMain(selected, validate: {})
+        link.user = "unexpected"
+        await #expect(throws: CodexIssue.mainIdentity) {
+            try await link.reopenMain(selected, to: link.target, validate: {})
         }
-        #expect(link.actions == ["turn/interrupt", "accountSession/switch"])
+        #expect(link.actions == ["turn/interrupt"])
     }
 
-    @Test func browserLoginFailureDoesNotContinue() async throws {
+    @Test func signedOutDestinationNeverTriggersLoginOrContinuation() async throws {
         let link = HandoffLink(stream: Stdio(configure: Process()), readOnly: false)
         defer { link.close() }
-        link.saved = false
         let selected = try await link.activeMainTurns()
-        await #expect(throws: CodexIssue.mainInterrupted) {
-            try await link.handoff(selected, to: link.target, open: { _ in false }, validate: {})
+        try await link.interruptMain(selected, validate: {})
+        link.user = ""
+        await #expect(throws: CodexIssue.mainIdentity) {
+            try await link.resumeMain(selected, to: link.target, validate: {})
         }
-        #expect(link.actions == ["turn/interrupt", "account/logout", "account/login/start"])
+        #expect(link.actions == ["turn/interrupt"])
     }
 }
 

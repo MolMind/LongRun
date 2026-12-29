@@ -306,6 +306,8 @@ private let authLogger = Logger(subsystem: "com.molmind.LongRun", category: "cod
         if readOnly {
             switch method {
             case "initialize": break
+            case "config/read" where params.count == 1 && params["includeLayers"] as? Bool == false: break
+            case "model/list" where params.count == 1 && params["includeHidden"] as? Bool == false: break
             case "thread/loaded/list" where mainMonitor: break
             case "thread/queue/list" where mainMonitor && params["limit"] as? Int == 1: break
             case "thread/read" where mainMonitor && params["includeTurns"] as? Bool == false: break
@@ -416,7 +418,7 @@ private let authLogger = Logger(subsystem: "com.molmind.LongRun", category: "cod
 
     package init(_ profile: ProfileHome, endpoint: Endpoint) throws {
         guard endpoint.validSocket(), try Endpoint.current(profile) == endpoint else { throw CodexIssue.ownership }
-        self.profile = profile
+        self.profile = try profile.runtime(for: endpoint)
         self.endpoint = endpoint
         try super.init(endpoint: endpoint)
     }

@@ -71,9 +71,18 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
     @Published var selectedCodexID: UUID?
     @Published var selectedMainCodex = false
     @Published var mainTurns: [MainTurn] = []
+    @Published var detectedMainPool: UUID?
+    var shouldChooseTurns: Bool {
+        selectedMainCodex && !mainTurns.isEmpty && (changingMain != nil || detectedMainPool == nil || detectedMainPool != selectedPoolID)
+    }
     @Published var selectedTurns = Set<String>()
     @Published var changingMain: CodexGuard?
     @Published var mainTurnHint: String?
+    var mainCandidate: UUID?
+    var recognizedMain: (pid: pid_t, start: Date, id: UUID?, checked: Date)?
+    var preparingSpare = Set<UUID>()
+    var nextPreparation = [UUID: Date]()
+    var remoteOperations = Set<UUID>()
     @Published var codexChoiceRevision = UUID()
     @Published var activeAPIs = Set<UUID>()
     var openClient: (() -> Void)?
@@ -153,7 +162,7 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
     }
 
     func returnToDraft(_ draft: MainDraft?, destination: Endpoint?, account: UUID? = nil) async {
-        guard let draft, let destination else { return }
+        guard let draft, destination != nil || account == nil else { return }
         if await Desktop.restoreDraft(draft, destination: destination, account: account) {
             retainedDrafts.removeAll { $0.id == draft.id }
         } else if !draft.text.isEmpty {
@@ -165,7 +174,7 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
     var notify: ((Notice, Target) -> Void)?
     var pairingService: MacPairingService?
     var pairingUpdates: Task<Void, Never>?
-    var remoteOffers: [String: [String: Any]] = [:]
+    var remoteOffers: [String: (PhoneGuard, PhoneOffer)] = [:]
     var remoteOfferChannels: [String: ManagedPhoneChannel] = [:]
     let pairingProjection = RelayProjectionCache()
     var didChange: (() -> Void)?
@@ -307,6 +316,7 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
     }
 
     func codexStatus(_ pool: ResourcePool) -> GuardStatus {
+        if journal.state.guards[pool.id]?.isMonitor == true { return .observing }
         let items = conversations(in: pool.id)
         if items.contains(where: { $0.status.needsPerson }) { return .answer }
         if items.contains(where: {
@@ -399,7 +409,10 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
         for binding in journal.state.guards.values {
             guard let pool = draft.pool(binding.poolID), pool.mode == .codex,
                 binding.accountID.map({ id in
-                    draft.members(pool.id).contains { $0.id == id && $0.account == binding.account && $0.source == nil }
+                    draft.members(pool.id).contains { member in
+                        member.id == id && member.account == binding.account &&
+                        (member.source == nil || (binding.environment == .daily && binding.isMonitor && member.source == .linkedCodex))
+                    }
                 }) ?? true
             else {
                 throw PoolIssue.apiGuardConflict
@@ -511,7 +524,12 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
         }
         if selectedMainCodex {
             if let binding = changingMain, binding == mainGuard, let pool = book.pool(binding.poolID) { return [pool] }
-            return mainGuard == nil ? candidates : []
+            guard mainGuard == nil else { return [] }
+            return book.pools.filter { pool in
+                pool.mode == .codex && !activeAPIs.contains(pool.id) && !guardedPool(pool.id)
+                    && !mainObservationMembers(in: pool.id).isEmpty
+                    && !book.members(pool.id).contains { launchingAccountIDs.contains($0.id) }
+            }
         }
         if let selectedCodexID {
             guard let choice = codexChoice(selectedCodexID), !choice.isGuarded,
@@ -529,6 +547,10 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
     /// Independent Codex guards use accounts that LongRun can launch and
     /// rotate. The read-only account linked to the user's main Codex remains
     /// available for inspection and local sessions.
+    func mainObservationMembers(in poolID: UUID) -> [Profile] {
+        book.members(poolID).filter { $0.source == nil || $0.source == .linkedCodex }
+    }
+
     func guardMembers(in poolID: UUID) -> [Profile] {
         book.members(poolID).filter { $0.source == nil }
     }
@@ -657,20 +679,37 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
         }
         let epoch = connectionEpoch
         perform("正在恢复主窗口会话") { [self] in
-            if try await recoverLowQuota(binding, source: profile, epoch: epoch) { return }
+            if !binding.isMonitor, try await recoverLowQuota(binding, source: profile, epoch: epoch) { return }
             guard online, epoch == connectionEpoch else { throw CodexIssue.disconnected }
+            var draft: MainDraft?
             if Desktop.mainEndpoint() == nil {
-                try await Desktop.restartMain(accountID: profile.id)
+                try await readAccount(profile, requireModel: true)
+                guard let choice = guardMembers(in: binding.poolID).first(where: { $0.id == profile.id }) else { throw PoolIssue.outdated }
+                let expectedApplication = try mainApplicationForLaunch()
+                try await accounts.switchMain(to: choice, controlled: true, expected: nil, expectedApplication: expectedApplication,
+                    beforeClose: { [self] in
+                        draft = Desktop.captureDraft(endpoint: nil, threads: [], manualMain: true)
+                        retainDraft(draft)
+                    }, validate: { [self] in
+                        guard online, connectionEpoch == epoch, mainGuard == binding,
+                              !remoteOperations.contains(binding.poolID) else { throw PoolIssue.outdated }
+                    })
             }
-            guard Desktop.mainEndpoint() != nil else { throw CodexIssue.mainControl }
+            guard let renderer = Desktop.mainEndpoint() else { throw CodexIssue.mainControl }
             let threads = try await accounts.observeMain(profile, usage: journal.state.usageCursors)
-            guard online, epoch == connectionEpoch, mainGuard == binding else {
+            guard online, epoch == connectionEpoch, mainGuard == binding, Desktop.mainEndpoint() == renderer else {
                 throw CodexIssue.ownership
             }
-            try reconcile(threads, account: profile, instance: nil, main: binding)
-            window = profile.id
-            windowPoolID = binding.poolID
+            if binding.isMonitor {
+                try journal.update { try $0.switchCodex(pool: binding.poolID, accountID: profile.id,
+                    account: profile.account, host: binding.host, enableControl: true) }
+            }
+            guard let current = mainGuard else { throw PoolIssue.outdated }
+            try reconcile(threads, account: profile, instance: nil, main: current)
+            rotationNotes[binding.poolID] = nil
+            pendingWake = true
             flash("已恢复主窗口守护")
+            await returnToDraft(draft, destination: renderer)
         }
     }
 
@@ -689,12 +728,14 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
         mainTurns = []
         selectedTurns = []
         mainTurnHint = nil
+        detectedMainPool = nil
         selectedCodexID = nil
         selectedMainCodex = true
         pendingGuard = nil
         selectedPoolID = nil
         push(.scope)
-        if !demo && Desktop.mainEndpoint() != nil { refreshMainTurns() }
+        mainCandidate = nil
+        if !demo { refreshMainTurns() }
     }
 
     func addNewCodexGuard() {
@@ -763,6 +804,11 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
     }
 
     func launch() {
+        if selectingUnguardedTurns {
+            guard let choice = book.accounts.first(where: { $0.id == mainCandidate }) else { return }
+            switchMainManually(choice)
+            return
+        }
         guard current == .scope, busy == nil, let targetPool = selectedPoolID,
               guardPools.contains(where: { $0.id == targetPool }) else {
             flash("请选择有账号的空闲资源池。")
@@ -793,10 +839,14 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
             // Let the in-flight background read finish before requesting a model check.
             while updating { try await Task.sleep(for: .milliseconds(50)) }
             let epoch = connectionEpoch
-            var candidates = try await verifiedGuardCandidates(in: targetPool, preferred: selected?.accountID)
+            if adoptingMainCodex && !demo && changingMain == nil {
+                if try await beginMainObservation(pool: targetPool, epoch: epoch) { return }
+                guard !guardMembers(in: targetPool).isEmpty else { throw CodexIssue.localLogin }
+            }
+            var candidates = try await verifiedGuardCandidates(in: targetPool, preferred: adoptingMainCodex ? mainCandidate : selected?.accountID)
             if adoptingMainCodex, let binding = changingMain {
                 guard binding == mainGuard else { throw PoolIssue.outdated }
-                candidates.removeAll { $0.id == binding.accountID }
+                candidates.removeAll { $0.id == binding.accountID || (mainCandidate != nil && $0.id != mainCandidate) }
             }
             guard current == .scope, selectedPoolID == targetPool, selectedCodexID == selected?.id,
                 guardPools.contains(where: { $0.id == targetPool }),
@@ -817,10 +867,11 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
                     return
                 }
 
+                if let selected, selected.accountID != choice.id { throw PoolIssue.unavailableAccounts }
                 guard let endpoint = try await guardEndpoint(for: choice, in: targetPool, epoch: epoch) else { continue }
                 try Task.checkCancellation()
                 guard online, epoch == connectionEpoch, current == .scope, selectedPoolID == targetPool,
-                    selected.map({ Desktop.running($0.accountID) == $0.endpoint }) ?? true
+                    selected.map({ Desktop.running($0.accountID) == endpoint }) ?? true
                 else { throw CodexIssue.ownership }
                 try bindCodex(pool: targetPool, account: choice, endpoint: endpoint)
                 foregroundAccount = choice.id
@@ -893,7 +944,24 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
             candidate.current(at: time)?.usable(at: time, for: choice.account) == true
         else { return nil }
         if let existing = Desktop.running(choice.id) {
-            return allowExisting && existing.belongs(to: book.pool(pool)) ? existing : nil
+            guard allowExisting, existing.belongs(to: book.pool(pool)) else { return nil }
+            if existing.isNative {
+                guard existing.environmentID == book.pool(pool)?.environmentID else { throw CodexIssue.instanceBusy }
+                try confirmIsolatedRestart(name: choice.displayName)
+                var draft: MainDraft?
+                let destination = try await accounts.openInstance(choice, poolID: pool, environment: existing.environmentID,
+                    background: false, managed: true, replacing: (choice.id, existing), expectedSource: choice,
+                    beforeClose: { [self] in
+                        draft = Desktop.captureDraft(endpoint: existing, threads: [], manualAccount: choice.id)
+                        retainDraft(draft)
+                    }, validate: { [self] in
+                        guard online, connectionEpoch == epoch, book.pool(pool)?.environmentID == existing.environmentID,
+                              guardMembers(in: pool).contains(where: { $0.id == choice.id }) else { throw PoolIssue.outdated }
+                    })
+                await returnToDraft(draft, destination: destination, account: choice.id)
+                return destination
+            }
+            return existing
         }
         do {
             return try await openIsolatedWindow(choice, poolID: pool, background: !allowExisting, managed: true)
@@ -929,11 +997,6 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
             return
         }
         perform("正在停止守护 Codex") { [self] in
-            if let accountID, let endpoint = Desktop.running(accountID),
-                endpoint.instance.uuidString == journal.state.guards[poolID]?.host,
-                endpoint.belongs(to: book.pool(poolID)) {
-                try await Desktop.stop(accountID)
-            }
             try journal.update { $0.revokeCodex(poolID) }
             rotationNotes[poolID] = nil
             rotationChecks[poolID] = nil

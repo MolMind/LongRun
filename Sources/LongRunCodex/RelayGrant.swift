@@ -48,13 +48,19 @@ struct RelayGrant: Codable, Equatable {
     }
 
     /// No account names or pool membership on a sessions-only pairing.
-    func snapshot(_ source: [String: Any], cards: Bool = false) -> [String: Any] {
+    func snapshot(_ source: [String: Any], cards: Bool = false, mainSwitch: Bool = false) -> [String: Any] {
         var result = source
         result["deviceId"] = hostID
         if manages {
             if cards && scopes.contains("account.manage") { result["supportsReorder"] = true }
-            if !cards, let rows = source["accounts"] as? [[String: Any]] {
-                result["accounts"] = rows.map { $0.filter { !["harness", "subscriptionUntil"].contains($0.key) } }
+            if let rows = source["accounts"] as? [[String: Any]] {
+                let canSwitch = cards && mainSwitch && ["account.manage", "pool.read", "session.control"].allSatisfy(scopes.contains)
+                result["accounts"] = rows.map { row in
+                    row.filter { key, _ in
+                        if ["canSwitchMain", "isMainAccount"].contains(key) { return canSwitch }
+                        return cards || !["harness", "subscriptionUntil"].contains(key)
+                    }
+                }
             }
             if let info = try? JSONEncoder().encode(HostRelayIdentity.computer) {
                 result["hostInfo"] = try? PhoneLink.dictionary(info)

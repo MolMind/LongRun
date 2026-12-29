@@ -58,7 +58,7 @@ extension Accounts {
     /// conversation, daemon socket or GUI of the user's Codex is accessed.
     package func linkedProfile(name: String, matching previous: Profile? = nil) async throws -> Profile {
         guard previous == nil || previous?.source == .linkedCodex else { throw CodexIssue.ownership }
-        guard !readingLinked else { throw StorageError.busy }
+        guard !readingLinked, !switchingInstance else { throw StorageError.busy }
         readingLinked = true
         defer { readingLinked = false }
         return try await withLocalReader { channel in
@@ -70,13 +70,15 @@ extension Accounts {
         try await localChannel(history: history, switching: false, proxy: false, work)
     }
 
-    func localChannel<T: Sendable>(history: Bool, switching: Bool, proxy: Bool, allowFallback: Bool = false,
+    func localChannel<T: Sendable>(history: Bool, switching: Bool, proxy: Bool, runtime: ProfileHome? = nil,
                                    _ work: (CodexChannel) async throws -> T) async throws -> T {
         let installation = try await install()
         let user = FileManager.default.homeDirectoryForCurrentUser
-        let home = user.appending(path: ".codex", directoryHint: .isDirectory)
-        let useProxy = proxy && Desktop.mainEndpoint() != nil
-        if useProxy, let endpoint = Desktop.mainEndpoint() {
+        let home = runtime?.home ?? user.appending(path: ".codex", directoryHint: .isDirectory)
+        if proxy {
+            // A separate stdio process can read history, but cannot attest to
+            // live turns, empty queues or authority to interrupt the desktop.
+            guard runtime == nil, let endpoint = Desktop.mainEndpoint() else { throw CodexIssue.mainControl }
             let channel = try CodexChannel(endpoint: endpoint)
             defer { channel.close() }
             let endpointHome = endpoint.codexHome.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? home
@@ -87,21 +89,19 @@ extension Accounts {
         guard switching || FileManager.default.fileExists(atPath: home.path) else { throw CodexIssue.localLogin }
         let process = Process()
         process.executableURL = installation.cli
-        process.arguments = useProxy ? ["app-server", "proxy"] : ["app-server", "--listen", "stdio://"]
+        process.arguments = ["app-server", "--listen", "stdio://"]
         process.currentDirectoryURL = PrivateFiles.root
-        process.environment = [
+        process.environment = runtime?.environment ?? [
             "HOME": user.path, "CODEX_HOME": home.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
             "LANG": "en_US.UTF-8", "TMPDIR": URL.temporaryDirectory.path,
         ]
         process.standardError = FileHandle.nullDevice
         let channel = CodexChannel(stream: Stdio(configure: process), readOnly: !switching, history: history, mainMonitor: history)
         let result: Result<T, Error>
-        var initialized = false
         do {
             try Task.checkCancellation()
             try process.run()
-            try await channel.initialize(home: home, store: nil)
-            initialized = true
+            try await channel.initialize(home: home, store: runtime?.store)
             result = try await .success(work(channel))
         } catch {
             result = .failure(error)
@@ -113,10 +113,6 @@ extension Accounts {
         }
         if process.isRunning { process.terminate() }
         try Task.checkCancellation()
-        // Older desktop builds have no daemon. Never retry a submitted switch.
-        if useProxy && switching && allowFallback && !initialized {
-            return try await localChannel(history: history, switching: switching, proxy: false, work)
-        }
         return try result.get()
     }
 }

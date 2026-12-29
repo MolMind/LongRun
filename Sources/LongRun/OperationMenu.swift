@@ -28,6 +28,9 @@ extension PanelModel {
         case .account(let id):
             guard let profile = book.accounts.first(where: { $0.id == id }) else { return [] }
             if profile.source == .linkedCodex { return [.webLogin, .removeAccount] }
+            if profile.source == nil && !profile.needsLogin && canSelectMain(profile) {
+                return [.switchMain, .removeAccount]
+            }
             return (profile.needsLogin && profile.source == nil ? [.signIn] : []) + [.removeAccount]
         }
     }
@@ -73,6 +76,7 @@ extension PanelModel {
             guard let profile = book.accounts.first(where: { $0.id == id }) else { return }
             switch operation {
             case .signIn, .webLogin: signIn(existing: profile)
+            case .switchMain: switchMainManually(profile)
             case .removeAccount: push(.remove(id))
             default: break
             }

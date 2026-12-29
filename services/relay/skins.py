@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+from datetime import datetime, timezone, timedelta
 import asyncio
 import base64
 import hashlib
@@ -26,8 +28,14 @@ SEEDS = {
     "Crows": ("鸦影月读", "宇智波鼬", "CrowsCover", "Seal", "Plumage"),
     "Meadow": ("暮光书页", "Claude · 写实", "MeadowCover", "Sunlit"),
     "Daisy": ("Bug 止步", "Claude · 卡通", "DaisyCover"),
+    "IMiss": ("初雪来信", "爱妳斯", "IMissCover"),
 }
 SLOTS = {k: ["cover", k, *v[3:]] for k, v in SEEDS.items()}
+SLOTS["Video"] = ["cover", "Video"]
+MOVIES = {
+    "Kon": ("叩", "狐狸恶魔"),
+    "Makima": ("支配号外", "玛奇玛版"),
+}
 LIMIT = 12 * 1024 * 1024
 
 
@@ -63,6 +71,57 @@ def png(data):
     stream = zlib.decompressobj()
     require(len(stream.decompress(b"".join(blocks), size + 1)) == size and stream.eof)
     return {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+
+
+def boxes(data):
+    """Read bounded ISO BMFF boxes, including AVAssetWriter's 64-bit mdat."""
+    pos = 0
+    while pos < len(data):
+        require(len(data) - pos >= 8)
+        size, kind = struct.unpack_from(">I4s", data, pos)
+        header = 8
+        if size == 1:
+            require(len(data) - pos >= 16)
+            size = struct.unpack_from(">Q", data, pos + 8)[0]
+            header = 16
+        require(header <= size <= len(data) - pos)
+        yield kind, data[pos + header : pos + size]
+        pos += size
+
+
+def box(data, kind):
+    found = None
+    for name, body in boxes(data):
+        if name == kind:
+            require(found is None)
+            found = body
+    require(found is not None)
+    return found
+
+
+def movie(data):
+    # Single local H.264 track. The Mac checks actual decodability before install.
+    require(64 <= len(data) <= LIMIT and data[4:8] == b"ftyp")
+    source = memoryview(data)
+    require(bytes(box(source, b"ftyp")[:4]) in (b"mp42", b"mp41", b"isom", b"avc1"))
+    require(len(box(source, b"mdat")) > 0)
+    moov = box(source, b"moov")
+    header = box(moov, b"mvhd")
+    require(len(header) >= 20 and header[0] == 0)
+    scale, length = struct.unpack_from(">II", header, 12)
+    require(0 < scale <= length <= 12 * scale)
+    media = box(box(moov, b"trak"), b"mdia")
+    require(box(media, b"hdlr")[8:12] == b"vide")
+    info = box(media, b"minf")
+    ref = box(box(info, b"dinf"), b"dref")
+    require(int.from_bytes(ref[4:8], "big") == 1 and box(ref[8:], b"url ") == b"\0\0\0\1")
+    desc = box(box(info, b"stbl"), b"stsd")
+    require(int.from_bytes(desc[4:8], "big") == 1)
+    track = box(desc[8:], b"avc1")
+    require(len(track) >= 78 and len(box(track[78:], b"avcC")) > 0)
+    w, h = struct.unpack_from(">HH", track, 24)
+    require(0 < w <= 4096 and 0 < h <= 4096 and w * h <= 8388608)
+    return {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data), "duration": length / scale}
 
 
 def encode(obj):
@@ -101,6 +160,13 @@ class Skins:
                     version=1,
                 )
                 records[template] = dict(live=1, versions=[item])
+            for ident, (name, edition) in MOVIES.items():
+                files = {
+                    "cover": self.upload((HERE / "skins" / (ident + "Cover.png")).read_bytes()),
+                    "Video": self.upload((HERE / "skins" / (ident + ".mp4")).read_bytes()),
+                }
+                item = dict(id=ident, template="Video", name=name, edition=edition, files=files, version=1)
+                records[ident] = dict(live=1, versions=[item])
             atomic(self.state, encode(records))
         self.records = json.loads(self.state.read_bytes())
 
@@ -118,7 +184,7 @@ class Skins:
             )
 
     def upload(self, data):
-        desc = png(data)
+        desc = movie(data) if data[4:8] == b"ftyp" else png(data)
         atomic(self.root / desc["sha256"], data)
         return desc
 
@@ -141,9 +207,10 @@ class Skins:
             require(0 < len(name) <= 24 and 0 < len(edition) <= 24)
             files = data["files"]
             require(set(files) == set(SLOTS[template]))
-            for desc in files.values():
+            for slot, desc in files.items():
                 require(re.fullmatch("[a-f0-9]{64}", desc["sha256"]))
-                require(png((self.root / desc["sha256"]).read_bytes()) == desc)
+                validate = movie if slot == "Video" else png
+                require(validate((self.root / desc["sha256"]).read_bytes()) == desc)
             require(files["cover"]["size"] <= 2 * 1024 * 1024)
             item = dict(
                 id=ident,
@@ -170,8 +237,68 @@ class Skins:
         atomic(self.state, encode(updated))
         self.records = updated
 
+    def metrics(self, body=None):
+        today = datetime.now(timezone.utc).date()
+        event = None
+        if body is not None:
+            row = json.loads(body)
+            require(isinstance(row, dict))
+            event = row["event"]
+            require(
+                event
+                in ("launch", "install", "update", "preview", "apply", "play", "remove")
+            )
+            require(
+                set(row)
+                == (
+                    {"event", "app"}
+                    if event == "launch"
+                    else {"event", "app", "skin", "version"}
+                )
+            )
+            require(re.fullmatch(r"dev|[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,5}", row["app"]))
+            skin, version = row.get("skin", ""), row.get("version", 0)
+            if event != "launch":
+                require(
+                    skin in self.records
+                    and type(version) is int
+                    and 1 <= version <= len(self.records[skin]["versions"])
+                )
+        db = sqlite3.connect(self.root / "metrics.sqlite3")
+        try:
+            with db:
+                db.execute("""CREATE TABLE IF NOT EXISTS counts (
+                    day TEXT, event TEXT, app TEXT, skin TEXT, version INTEGER, total INTEGER,
+                    PRIMARY KEY(day,event,app,skin,version))""")
+                db.execute(
+                    "DELETE FROM counts WHERE day < ?",
+                    ((today - timedelta(days=89)).isoformat(),),
+                )
+                if event:
+                    db.execute(
+                        """INSERT INTO counts VALUES(?,?,?,?,?,1)
+                        ON CONFLICT(day,event,app,skin,version) DO UPDATE SET total=total+1""",
+                        (today.isoformat(), event, row["app"], skin, version),
+                    )
+                    return {"ok": True}
+                db.row_factory = sqlite3.Row
+                return {
+                    "rows": [
+                        dict(r)
+                        for r in db.execute(
+                            "SELECT * FROM counts ORDER BY day DESC,total DESC"
+                        )
+                    ]
+                }
+        finally:
+            db.close()
+
     def request(self, method, path, admin, body):
         with self.lock:
+            if path == "/events" and method == "POST":
+                return "application/json", encode(self.metrics(body))
+            if admin and path == "/metrics" and method == "GET":
+                return "application/json", encode(self.metrics())
             live = [
                 r["versions"][r["live"] - 1] for r in self.records.values() if r["live"]
             ]
@@ -190,7 +317,8 @@ class Skins:
                     for item in live
                     for f in item["files"].values()
                 ):
-                    return "image/png", (self.root / digest).read_bytes()
+                    data = (self.root / digest).read_bytes()
+                    return ("video/mp4" if data[4:8] == b"ftyp" else "image/png"), data
             if admin:
                 if method == "POST" and path == "/upload":
                     return "application/json", encode(self.upload(body))
@@ -216,7 +344,18 @@ class Skins:
                     "text/html; charset=utf-8",
                     (HERE / "skin-admin.html").read_bytes(),
                 )
-            elif (path in ("/manage", "/upload") or method != "GET") and not admin:
+            elif path == "/events" and method == "POST":
+                require(
+                    0 < length <= 512
+                    and fields.get("content-type") == "application/json"
+                )
+                body = await asyncio.wait_for(reader.readexactly(length), 5)
+                mime, data = await asyncio.to_thread(
+                    self.request, method, path, False, body
+                )
+            elif (
+                path in ("/manage", "/upload", "/metrics") or method != "GET"
+            ) and not admin:
                 status = "401 Unauthorized"
             else:
                 require(

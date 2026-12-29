@@ -3,6 +3,8 @@
 
     /// Entirely in-memory. No phone identity, network, Keychain or disk is used in this mode.
     enum Demo {
+        // Use the same whole-second precision as signed ISO 8601 snapshots.
+        private static var stamp: Date { Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down)) }
         static func prompt(_ id: String, kind: Prompt.Kind, question: String, options: [String] = []) -> Prompt {
             let actions: [Action]
             switch kind {
@@ -15,7 +17,7 @@
             return Prompt(
                 requestId: "req-" + id, turnId: "turn-" + id, revision: 1, kind: kind, text: question,
                 questions: kind == .question ? [.init(id: "q1", text: question, options: options)] : [],
-                actions: actions, expiresAt: Date().addingTimeInterval(3600),
+                actions: actions, expiresAt: stamp.addingTimeInterval(3600),
                 scopes: kind == .question || kind == .approval ? [.decisions] : [.controls])
         }
 
@@ -31,7 +33,7 @@
                 agreementPublicKey: Data(repeating: 0x43, count: 32).base64URL, scopes: scopes)
             let snapshot = DeviceSnapshot(
                 deviceId: id, snapshotVersion: 1,
-                lastSyncedAt: .now.addingTimeInterval(online ? 0 : -3600),
+                lastSyncedAt: stamp.addingTimeInterval(online ? 0 : -3600),
                 instances: instances, accounts: accounts, pools: pools, catalogVersion: managed ? 1 : nil, catalogComplete: managed ? true : nil, supportsReorder: managed ? true : nil)
             return DeviceState(
                 record: .init(binding: binding, snapshot: snapshot, generation: 1, sequence: 1),
@@ -70,7 +72,7 @@
                         accountRecordId: "design", displayName: "design@example.com", planType: "Plus",
                         localAuthorization: .verified, quota: 56, poolId: "design"),
                     .init(
-                        accountRecordId: "research", displayName: "research@example.com", planType: "Pro", harness: "claude", subscriptionUntil: .now.addingTimeInterval(900000),
+                        accountRecordId: "research", displayName: "research@example.com", planType: "Pro", harness: "claude", subscriptionUntil: stamp.addingTimeInterval(900000),
                         localAuthorization: .verified, quota: 34, poolId: "research"),
                 ],
                 pools: [
@@ -169,7 +171,7 @@
                 let rows = Dictionary(uniqueKeysWithValues: copy.accounts.map { ($0.id, $0) })
                 copy.accounts = (edit.accountIds ?? []).compactMap { rows[$0] }
             case .move: copy.accounts[index].poolId = edit.poolId
-            case .refresh: throw ClientError.restricted
+            case .refresh, .switchMain: throw ClientError.restricted
             }
             copy.snapshotVersion += 1
             copy.catalogVersion = copy.snapshotVersion

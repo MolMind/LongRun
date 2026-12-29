@@ -145,6 +145,7 @@ struct SyncRequest: Codable {
     let full: Bool
     var phoneInfo: LinkDevice?
     var accountCards: Bool?
+    var mainSwitch: Bool?
 }
 
 struct HostStatus: Codable {

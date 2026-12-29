@@ -45,6 +45,8 @@ async def demo(directory, check):
     try:
         if check:
             env["LONGRUN_TEST_SKIN_ADMIN"] = token
+            env["CFFIXED_USER_HOME"] = str(directory)
+            env["HOME"] = str(directory)
             binary = str(directory / "CheckSkins")
             subprocess.run(
                 [

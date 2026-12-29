@@ -78,7 +78,8 @@ extension CodexChannel {
 
     func interruptMain(_ selected: [MainTurn], validate: () throws -> Void) async throws {
         guard !selected.isEmpty, try await activeMainTurns() == selected else { throw CodexIssue.mainChanged }
-        for item in selected {
+        for (index, item) in selected.enumerated() {
+            guard try await activeMainTurns() == Array(selected.dropFirst(index)) else { throw CodexIssue.mainChanged }
             try validate()
             _ = try await request("turn/interrupt", ["threadId": item.id, "turnId": item.turn])
             for _ in 0..<60 {
@@ -138,7 +139,9 @@ extension CodexChannel {
         for item in selected {
             let row = try await mainMetadata(item.id)
             guard let cwd = row["cwd"] as? String, PrivateFiles.fingerprint(cwd) == item.workspace,
-                  try await interrupted(item) else { throw CodexIssue.mainChanged }
+                  try await interrupted(item), try await currentMainMember([profile]) != nil
+            else { throw CodexIssue.mainChanged }
+            try await checkQueue(item.id)
             try validate()
             let joined = try await request("thread/resume", ["threadId": item.id, "excludeTurns": true])
             guard (joined["thread"] as? JSON)?["id"] as? String == item.id else {
@@ -174,66 +177,7 @@ extension CodexChannel {
         }
     }
 
-    func handoff(_ selected: [MainTurn], to profile: Profile, open: (URL) -> Bool,
-                 validate: () throws -> Void) async throws {
-        guard !selected.isEmpty, profile.source == nil, try await activeMainTurns() == selected else {
-            throw CodexIssue.mainChanged
-        }
-        if try await currentMainMember([profile]) != nil { return }
-        let sessions = try await mainSessions()
-        let saved = MainLogin.match(sessions, profile: profile)
-        guard try await activeMainTurns() == selected else { throw CodexIssue.mainChanged }
-        var attempted = false
-        do {
-            for item in selected {
-                try validate()
-                attempted = true
-                _ = try await request("turn/interrupt", ["threadId": item.id, "turnId": item.turn])
-                for _ in 0..<60 {
-                    if try await interrupted(item) { break }
-                    try await Task.sleep(for: .milliseconds(150))
-                }
-                guard try await interrupted(item) else { throw CodexIssue.mainChanged }
-            }
-            guard try await activeMainTurns().isEmpty, let first = selected.first else { throw CodexIssue.mainChanged }
-            let current = try await identity()
-            guard current.owner == first.owner, let workspace = current.workspace,
-                  PrivateFiles.fingerprint(workspace) == first.account else { throw CodexIssue.mainChanged }
-            try validate()
-            if let saved {
-                // A native switch deselects the old login without revoking the saved session.
-                _ = try await request("accountSession/switch", [
-                    "sessionId": saved.session, "accountId": saved.workspace, "allowBrowserLogin": false])
-            } else {
-                _ = try await request("account/logout")
-                let state = try await request("account/read", ["refreshToken": false])
-                guard state["account"] is NSNull else { throw CodexIssue.mainIdentity }
-                let pending = try await request("account/login/start", ["type": "chatgpt"])
-                try await completeLogin(pending, open: open)
-            }
-            guard try await currentMainMember([profile]) != nil else { throw CodexIssue.mainIdentity }
-            for item in selected {
-                try validate()
-                let joined = try await request("thread/resume", ["threadId": item.id, "excludeTurns": true])
-                guard (joined["thread"] as? JSON)?["id"] as? String == item.id else { throw CodexIssue.mainChanged }
-                try await checkQueue(item.id)
-                guard try await currentMainMember([profile]) != nil, try await interrupted(item) else {
-                    throw CodexIssue.mainChanged
-                }
-                try validate()
-                // Never retry an ambiguous submission or override the thread's approval policy.
-                let response = try await request("turn/start", [
-                    "threadId": item.id, "clientUserMessageId": UUID().uuidString,
-                    "input": [JSON]()])
-                guard let turn = response["turn"] as? JSON, let id = turn["id"] as? String,
-                      id != item.turn, !id.isEmpty, turn["status"] as? String == "inProgress"
-                else { throw CodexIssue.mainChanged }
-            }
-        } catch {
-            if attempted { throw CodexIssue.mainInterrupted }
-            throw error
-        }
-    }
+
 }
 
 extension Accounts {
@@ -249,32 +193,10 @@ extension Accounts {
         return try await localChannel(history: true, switching: false, proxy: true) { try await $0.activeMainTurns() }
     }
 
-    package func handoffMain(_ selected: [MainTurn], to profile: Profile, open: (URL) -> Bool,
-                             validate: () throws -> Void) async throws {
-        guard let endpoint = Desktop.mainEndpoint() else { throw CodexIssue.mainControl }
-        try await localChannel(history: true, switching: true, proxy: true) { channel in
-            try await channel.handoff(selected, to: profile, open: open) {
-                guard Desktop.mainEndpoint() == endpoint else { throw CodexIssue.mainControl }
-                try validate()
-            }
-        }
-    }
-
     package func interruptMain(_ selected: [MainTurn], validate: @escaping () throws -> Void) async throws {
         guard let endpoint = Desktop.mainEndpoint() else { throw CodexIssue.mainControl }
         try await localChannel(history: true, switching: true, proxy: true) { channel in
             try await channel.interruptMain(selected) {
-                guard Desktop.mainEndpoint() == endpoint else { throw CodexIssue.mainControl }
-                try validate()
-            }
-        }
-    }
-
-    package func resumeMain(_ selected: [MainTurn], to profile: Profile,
-                            validate: @escaping () throws -> Void) async throws {
-        guard let endpoint = Desktop.mainEndpoint() else { throw CodexIssue.mainControl }
-        try await localChannel(history: true, switching: true, proxy: true) { channel in
-            try await channel.resumeMain(selected, to: profile) {
                 guard Desktop.mainEndpoint() == endpoint else { throw CodexIssue.mainControl }
                 try validate()
             }

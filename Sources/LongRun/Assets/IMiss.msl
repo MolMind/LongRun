@@ -1,0 +1,320 @@
+#include <metal_stdlib>
+using namespace metal;
+
+vertex float4 vertexMain(uint i [[vertex_id]]) {
+    return float4(i==1 ? 3. : -1., i==2 ? 3. : -1., 0, 1);
+}
+
+constexpr sampler sm(coord::normalized, filter::linear, address::clamp_to_edge);
+constant float2 paper = float2(1578,1080);
+constant float2 nearEye = float2(617,357);
+constant float2 farEye = float2(774,379);
+float sq(float x) { return x*x; }
+float bell(float x) { return exp(-x*x); }
+float2 turn(float2 p, float a) {
+    return float2(p.x*cos(a)-p.y*sin(a),p.x*sin(a)+p.y*cos(a));
+}
+float hash(float2 p) {
+    float3 q=fract(p.xyx*float3(.1031,.1030,.0973));
+    q+=dot(q,q.yzx+33.33);
+    return fract((q.x+q.y)*q.z);
+}
+float cloud(float2 p) {
+    float2 i=floor(p), f=fract(p);
+    f=f*f*(3.-2.*f);
+    return mix(mix(hash(i),hash(i+float2(1,0)),f.x),mix(hash(i+float2(0,1)),hash(i+1.),f.x),f.y);
+}
+float sparkle(float2 v) {
+    float2 a=abs(v);
+    return exp(-length(v)*5.) + .67*exp(-a.x*a.y*103.-1.45*(a.x+a.y));
+}
+
+// The paths only time the reveal. The actual ridges, crumbled edges and
+// shaded sides of the writing come from the same snow as the final shot.
+// x, y, time, search radius in illustration pixels (negative starts a stroke).
+constant float4 nib[] = {
+    {1014,243,.01,-16},{1043,250,.069,16},{1076,258,.116,15},
+    {1049,253,.137,-17},{1033,293,.190,19},{1006,364,.248,21},{974,452,.325,21},
+    {921,445,.336,-15},{954,448,.385,19},{989,457,.437,16},
+    {1016,539,.451,-21},{1041,510,.5,19},{1084,436,.558,18},{1115,399,.60,22},
+    {1103,476,.643,19},{1101,502,.668,18},
+    // The M has a short inner downstroke as well as its long final stroke.
+    {1078,591,.724,17},{1118,508,.786,16},{1149,460,.817,19},{1173,435,.846,18},
+    {1147,520,.915,16},{1107,630,1.001,20},
+    {1208,450,1.02,-15},{1197,477,1.042,16},{1154,584,1.108,18},
+    {1227,401,1.117,-18},{1225,407,1.137,18},
+    {1263,466,1.156,-15},{1249,471,1.17,17},{1233,486,1.184,20},{1222,500,1.201,20},
+    {1229,515,1.213,19},{1251,548,1.233,18},{1259,563,1.244,17},{1255,577,1.254,17},
+    {1243,585,1.273,17},{1216,592,1.293,17},{1192,593,1.311,16},
+    {1355,451,1.329,-16},{1339,451,1.343,17},{1315,464,1.356,19},{1305,480,1.369,20},
+    {1308,500,1.386,21},{1341,537,1.410,21},{1347,552,1.423,21},{1343,568,1.437,20},
+    {1331,581,1.452,19},{1303,594,1.468,20},{1267,600,1.49,16},
+    {1099,737,1.528,-12},{1081,718,1.553,13},{1074,699,1.575,14},{1077,688,1.59,12},
+    {1084,687,1.61,14},{1097,697,1.634,14},{1107,711,1.652,15},{1122,687,1.677,15},
+    {1133,681,1.69,14},{1143,685,1.701,16},{1146,699,1.717,15},{1135,725,1.744,16},
+    {1119,752,1.768,14},{1115,787,1.799,6},{1106,810,1.817,4}
+};
+
+float3 handwriting(texture2d<float> art, float2 p, float time, float3 night) {
+    if (p.x<820. || p.x>1480. || p.y<135. || p.y>887.) return 0.;
+    float2 pt=p+float2(cloud(p*.14),cloud(p*.17-48.))*2.8-1.4;
+    float dist=100., stamp=0.;
+    float2 tip=100.;
+    for (uint j=1; j<sizeof(nib)/sizeof(nib[0]); ++j) {
+        float4 a=nib[j-1], b=nib[j];
+        if (a.z>time) break;
+        if (b.w<0.) continue;
+        float2 v=b.xy-a.xy;
+        float k=saturate((time-a.z)/(b.z-a.z));
+        float h=clamp(dot(pt-a.xy,v)/dot(v,v),0.,k);
+        float d=length(pt-a.xy-h*v)-mix(abs(a.w),b.w,h);
+        if (d<dist) { dist=d; stamp=mix(a.z,b.z,h); }
+        tip=pt-a.xy-v*k;
+    }
+    if (dist>70.) return 0.;
+    float3 snow=art.sample(sm,p/paper).rgb;
+    // Blue glass and the fingertip lie very close to the foot of the I.
+    float neutral=snow.r-.64*(snow.b-snow.r);
+    float matte=smoothstep(.408,.527,neutral)*(1.-smoothstep(.0,.075,snow.r-snow.b));
+    // Keep the compressed blue-grey snow on the underside of the heart.
+    if (p.y>660.) matte=smoothstep(.333,.454,neutral);
+    float spread=1.-smoothstep(-1.,5.,dist);
+    float recent=bell((time-stamp)*11.);
+    float grains=cloud(p*1.19);
+    float3 c=(snow-night)*matte*spread*(.974+.047*grains);
+    float dust=bell(max(0.,dist)*.037)*smoothstep(.763,.99,grains);
+    float2 drift=p+float2(17.,-54.)*time;
+    float spray=smoothstep(.75,.96,cloud(drift*.55))*recent*bell((dist-7.)/22.);
+    c+=float3(.81,.90,1.)*(dust*.59+spray*.91)*(1.-spread*matte);
+    float flash=(1.-smoothstep(1.81,1.94,time))*smoothstep(.0,.025,time);
+    c+=flash*float3(.75,.88,1.)*(sparkle(turn(tip,-.27)/21.)*.49+bell(length(tip)/25.)*.078);
+    return c;
+}
+
+// The flakes occupy three focal planes. Wind, parallax and the shutter glints
+// move in screen space so they can pass in front of the camera during the pan.
+float3 flurry(float2 p, float t, float pan) {
+    float3 light=0.;
+    for (int i=0; i<3; i++) {
+        float f=float(i);
+        float2 g=p*(12.-4.3*f)+float2(.14*t-pan*(.85+f*.41),-.47*t)+23.*f;
+        float2 cell=floor(g);
+        float r=hash(cell), seed=hash(cell+67.);
+        if (r<.42+f*.135) continue;
+        float2 q=fract(g)-.5+.5*(float2(r,seed)-.5);
+        q.x+=.12*sin(t*(.7+seed)+r*51.);
+        float radius=(.006+.019*seed)*(i==2 ? 2.7 : 1.);
+        float d=length(q)/radius;
+        float alpha=.55+.45*sin(t*(1.3+seed)+seed*64.);
+        float glow=bell(d*.46)*(i==2?.18:.12);
+        float body=bell(d)*(i==2?.28:.92);
+        light+=mix(float3(.56,.78,1.),float3(1.,.81,.77),seed)*(body+glow)*alpha;
+    }
+    return light;
+}
+
+// Pick out narrow troughs in the cel lines. Using opposite samples gives
+// one fine stroke down the centre of a dark strand, even on pale hair.
+float luma(texture2d<float> art,float2 p) {
+    return dot(art.sample(sm,p/paper).rgb,float3(.36,.49,.15));
+}
+float softLuma(texture2d<float> art, float2 p) {
+    // Cubic B-spline reconstruction keeps fine strokes stable at macro scale.
+    float2 f=fract(p-.5), g=1.-f;
+    float2 w0=g*g*g/6., w3=f*f*f/6.;
+    float2 w1=(4.-6.*f*f+3.*f*f*f)/6.;
+    float2 a=w0+w1, b=1.-a;
+    float2 lo=p-f-w0/a, hi=p-f+1.+w3/b;
+    return mix(mix(luma(art,lo),luma(art,float2(hi.x,lo.y)),b.x),
+               mix(luma(art,float2(lo.x,hi.y)),luma(art,hi),b.x),b.y);
+}
+float etching(texture2d<float> art, float2 p) {
+    float l=softLuma(art,p);
+    float stroke=0., edge=0.;
+    for (int i=0;i<4;i++) {
+        float2 d=turn(float2(1.82,0.),.785398*float(i));
+        float a=softLuma(art,p-d), b=softLuma(art,p+d);
+        stroke=max(stroke,min(a,b)-l);
+        edge=max(edge,abs(a-b));
+    }
+    return .79*smoothstep(.013,.261,stroke)+.084*smoothstep(.076,.54,edge);
+}
+float3 glimmer(float2 p, float t, bool left) {
+    float onset=t-(left?2.83:2.94);
+    float pulse=bell((onset-.46)*8.);
+    float power=smoothstep(.0,.41,onset);
+    float2 q=turn(p,left?-.1:.23);
+    q.y*=left?1.12:1.48;
+    float r=length(q);
+    float star=pow(abs(q.x)*.058,.59)+pow(abs(q.y)*.057,.59);
+    float shape=1.-smoothstep(.79,.96,star);
+    float3 c=float3(1.,.44,.13)*(.27*bell(r*.044)+.12*bell(r*.024));
+    c+=float3(1.,.77,.41)*(.23*shape+.33*sparkle(q/14.)+.45*bell((star-.85)*16.));
+    c+=float3(1.,.72,.41)*pulse*(.58*sparkle(turn(p,.1)/42.)+.18*bell(p.y*1.6)*bell(p.x*.013));
+    return power*c;
+}
+// Extrude each glyph into a low ridge of snow. The underside is in blue
+// shade, the crest is almost white. Small flakes collect along the top.
+float glyph(texture2d<float> label,float2 p) {
+    return label.sample(sm,p/float2(1536.,768.)).r;
+}
+float3 caption(float3 c,texture2d<float> label,float2 uv,float aspect,float t,float height) {
+    float show=smoothstep(2.36,2.85,t)*(1.-smoothstep(3.44,3.82,t));
+    if (show<=0.) return c;
+    float tall=aspect<1.22 ? 1. : 0.;
+    float bottom=.796-.048*smoothstep(.78,1.22,aspect);
+    float2 focus=mix(float2(.183,.522),float2(.5,bottom),tall);
+    float width=mix(min(.292*aspect,.51),.52*aspect,tall);
+    float2 k=(uv-focus)*float2(aspect,1.)/width;
+    k.y-=.028*(1.-show);
+    c*=1.-show*.87*bell(length(k*float2(1.78,2.65)));
+    if (abs(k.x)>.58 || k.y<-.225 || k.y>.376) return c;
+    float2 p=k*1536.+float2(768,218);
+    bool small=p.y>461.;
+    if (small) p.x+=102.*(1.-tall);
+    float size=small?.275:1.;
+    float2 uvSnow=p/size;
+    float grain=cloud(uvSnow*.268);
+    float flakes=cloud(uvSnow*.061);
+    float pack=cloud(uvSnow*.035);
+    float2 jitter=(float2(flakes,cloud(uvSnow*.054+37.))-.5)*11.+(grain-.5)*5.;
+    float2 q=p+jitter*size;
+    float2 depth=float2(7.,17.)*size*(.69+pack*.61);
+    float pitch=clamp(1536./(width*height),1.,18.);
+    float face=0., underside=0.;
+    for (int i=-1;i<=1;i++) for (int j=-1;j<=1;j++) {
+        float2 point=q+float2(i,j)*pitch*.34;
+        face+=glyph(label,point)/9.;
+        underside+=glyph(label,point-depth)/9.;
+    }
+    float heap=glyph(label,q+float2(-2.,9.)*size);
+    float cap=smoothstep(.51,.84,flakes)*heap;
+    face=max(face,cap);
+    float3 side=float3(.56,.64,.74)+(.24*flakes+.12*grain-.083);
+    float3 snow=float3(.9,.927,.956)+(.093*pack+.076*grain-.082);
+    snow+=.06*(1.-glyph(label,q-float2(3.,13.)*size));
+    snow-=.1*(1.-heap)*flakes;
+    float wind=cloud(uvSnow*.157+float2(-4.,7.)*t);
+    float veil=smoothstep(.753,.98,wind)*glyph(label,q+float2(1.,47.)*size);
+    float sweep=bell((k.x+.23*k.y-1.36*(t-2.91))*6.);
+    snow+=float3(.10,.10,.11)*sweep;
+    float amount=smoothstep(2.29,2.75,t-.21*k.x-(small?.102:0.))*(1.-smoothstep(3.44,3.82,t));
+    float3 result=mix(c,side,underside);
+    result=mix(result,snow,face);
+    result+=float3(.68,.83,1.)*veil*(1.-face)*(.76+sweep);
+    return mix(c,result,amount);
+}
+
+float3 winter(texture2d<float> art, float2 q, float3 color, float t) {
+    // Extend the cold sky at the edges of unusually tall or wide windows.
+    float2 beyond=abs(q-paper*.5)-paper*.5;
+    float distance=max(beyond.x,beyond.y);
+    if (distance<=-62.) return color;
+    float mixFog=smoothstep(-62.,8.,distance);
+    float2 p=clamp(q,float2(0.),paper);
+    float jitter=hash(floor(q))*.82;
+    float3 fog=0.;
+    for (int i=0;i<12;i++) {
+        float f=float(i);
+        float2 off=turn(float2(sqrt(f)*(1.+mixFog*16.),0.),f*2.4+jitter);
+        float2 reflected=paper-abs(paper-abs(p+off));
+        fog+=art.sample(sm,reflected/paper).rgb/12.;
+    }
+    float3 ice=mix(float3(.075,.23,.38),float3(.065,.077,.155),smoothstep(90.,986.,q.y));
+    float glow=cloud(q*.006+t*.022);
+    ice+=float3(.1,.16,.23)*glow;
+    float2 cell=q/153.;
+    float seed=hash(floor(cell));
+    float r=length(fract(cell)-.5+.42*float2(seed-.5,sin(seed*18.+t*.37)));
+    ice+=float3(.91,.82,.79)*sq(seed)*.29*(1.-smoothstep(.021,.087,r));
+    float strength=smoothstep(-46.,70.,distance);
+    return mix(color,mix(fog,ice,strength),mixFog);
+}
+
+fragment float4 iMiss(float4 pos [[position]], constant float4 &u [[buffer(0)]],
+                       texture2d<float> art [[texture(0)]], texture2d<float> label [[texture(1)]]) {
+    float2 uv=pos.xy/u.xy;
+    float t=u.z, a=u.x/u.y;
+    float2 screen=(uv-.5)*float2(a,1.);
+    float pan=smoothstep(1.92,2.72,t);
+    float back=smoothstep(3.28,4.94,t);
+    float wide=a<1.22 ? 0. : 1.;
+    float settle=smoothstep(4.79,6.52,t);
+    // Follow the ice writing into an oblique close-up, then pull back as
+    // pigment reaches the scarf, the raised fingertip and the station.
+    float introH=max(747.,646./a)*(1.045-.048*t);
+    float closeH=max(246.,454./a)*(1.-.052*smoothstep(2.37,3.7,t));
+    float2 macro=nearEye+turn(float2(mix(78.,-19.,wide),mix(53.,-6.,wide)),.545);
+    float2 center=mix(float2(1142.,517.),macro,pan);
+    float h=mix(introH,closeH,pan);
+    float angle=mix(.046,.546,pan);
+    float fullH=max(721.,max(1070./a,min(1065.,1538./a)));
+    float2 endCenter=float2(clamp(934.-.092*(a*fullH-1070.),789.,934.),clamp(477.+.37*(fullH-916.),484.,569.));
+    endCenter.x=min(endCenter.x,max(789.,1574.-fullH*a*.5));
+    center=mix(center,endCenter+float2(-11.,-7.)*settle,back);
+    h=mix(h,fullH*(1.-settle*.027),back);
+    angle*=1.-back;
+    float2 p=turn(screen*h,angle)+center;
+    float2 q=p;
+    float motion=sin(t*2.46);
+    // Subtle movement in the loose hair and the wool, leaving the lettering still.
+    float hair=bell((p.x-461.)/45.)+.79*bell((p.x-848.)/23.)+bell((p.x-548.)/20.);
+    q.x+=hair*sin(t*3.4-.009*p.y)*smoothstep(197.,527.,p.y)*3.85;
+    q.y+=bell(length((p-float2(525,732))/float2(243.,142.)))*motion*3.;
+    q.x+=bell(length((p-float2(675,233))/float2(108.,67.)))*sin(3.1*t)*1.55;
+    float3 c=float3(.009,.009,.023);
+    float granule=hash(pos.xy);
+    float2 world=screen+float2(1.5,1.);
+    float mist=cloud(screen*3.2+t*.044)+.45*cloud(screen*9.7-t*.05);
+    float intro=1.-smoothstep(1.84,2.53,t);
+    c+=float3(.058,.142,.247)*bell(length(screen)*1.64)*mist*intro;
+    c+=float3(.019,.028,.032)*bell(length(screen+float2(.16,.08))*3.1)*intro;
+    if (t<2.59) c+=handwriting(art,p,t,c)*(1.-smoothstep(2.14,2.59,t));
+    if (t>1.8) {
+        float3 col=art.sample(sm,q/paper).rgb;
+        float2 le=q-nearEye, re=q-farEye;
+        float2 v=q-float2(689,366);
+        float n=cloud(q*.011)+.47*cloud(turn(q*.036,.8))+.24*cloud(q*.127);
+        float onset=1.94+length((q-float2(942,460))*float2(.98,.85))*.00139+n*.16;
+        float appear=smoothstep(onset-.17,onset+.11,t);
+        float light=bell((t-onset-.045)*6.);
+        // Twin washes start inside the stars and meet at the bridge of the nose.
+        float radius=min(length(le),length(re)+31.);
+        float fleck=cloud(q*.291);
+        float breakup=smoothstep(3.,198.,radius);
+        float wash=min(1.65,radius*.00167)+breakup*(.17*(n-.75)+.026*(fleck-.5));
+        float flow=t-3.49-wash;
+        float fill=smoothstep(-.052,.155,flow);
+        float3 portrait=0.;
+        if (fill<1.) {
+            float line=etching(art,q);
+            float contour=bell(length(v/float2(347.,247.)));
+            float accent=bell(length(le)/51.)+bell(length(re)/51.);
+            float shimmer=bell((q.x+.51*q.y-350.-(t-1.69)*317.)*.017);
+            float3 silver=mix(float3(.50,.53,.70),float3(.96,.85,.98),cloud(q*.009));
+            float edgeLight=1.-smoothstep(943.,1010.,q.x);
+            portrait+=line*silver*(.34+.44*contour+.41*accent+.33*shimmer+light*.56)*appear*edgeLight;
+            portrait+=float3(.35,.65,1.)*light*line*.37;
+            portrait+=glimmer(le,t,true)+glimmer(re,t,false);
+            portrait+=float3(.72,.57,.53)*bell((flow-.008)*21.)*(.06+.81*line+.48*sq(fleck));
+        }
+        if (fill>0.) {
+            col=winter(art,q,col,t);
+            float sun=bell((t-4.45)*2.2);
+            float spark=.34+.33*motion;
+            col+=float3(1.,.72,.38)*(spark+.32*sun)*(sparkle(le/28.)+sparkle(re/24.));
+            float2 smoke=(q-float2(764.+motion*23.,524.+sin(t*2.1)*9.))/float2(123.,52.);
+            float breath=bell(length(smoke))*cloud(q*.025-float2(.47,-.19)*t);
+            col+=float3(.12,.17,.23)*breath*(.54+.45*sin(t*3.4));
+            col+=float3(1.,.72,.53)*sun*.064*bell(length(v)/503.);
+            float2 finger=q-float2(944.,460.);
+            col+=float3(.86,.97,1.)*sparkle(finger/57.)*.69*bell((t-4.93)*4.64);
+            col+=float3(1.,.44,.55)*bell(length((q-float2(1111.,715.))*.017))*.23*bell((t-5.33)*5.9);
+        }
+        c=mix(c+portrait,col,fill);
+    }
+    c+=flurry(world,t,pan)*(.83-.62*pan+.68*back);
+    c=caption(c,label,uv,a,t,u.y);
+    c*=1.-(.58-.36*back)*smoothstep(.34,.82,length(uv-.5));
+    return float4(c+(granule-.5)*.013,1.);
+}

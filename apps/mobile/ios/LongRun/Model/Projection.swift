@@ -125,6 +125,8 @@ struct CatalogAccount: Codable, Identifiable, Equatable {
     var weeklyOnly: Bool?
     var quotaCheckedAt: Date?
     var canRefresh: Bool?
+    var isMainAccount: Bool?
+    var canSwitchMain: Bool?
     var showsShort: Bool { fiveHour != nil || weeklyOnly != true || weekly == nil }
     var id: String { accountRecordId }
 }
@@ -160,9 +162,11 @@ struct DeviceSnapshot: Codable, Equatable {
     }
 
     func poolQuota(_ pool: Pool) -> Int? {
-        let members = members(of: pool).filter { $0.planType != "API Key" }
-        let readings = members.compactMap(\.quota)
-        guard !readings.isEmpty, members.count == readings.count else { return nil }
+        let readings = members(of: pool).compactMap { account -> Int? in
+            guard account.planType != "API Key", account.localAuthorization == .verified else { return nil }
+            return account.quota
+        }
+        guard !readings.isEmpty else { return nil }
         return Int((Double(readings.reduce(0, +)) / Double(readings.count)).rounded())
     }
 
@@ -175,6 +179,14 @@ struct DeviceSnapshot: Codable, Equatable {
             appliedOperationId?.isWireID != false, hostInfo?.valid != false
         else { throw ClientError.invalidSnapshot }
         let poolIds = Set(pools.map(\.id))
+        let main = accounts.filter { $0.isMainAccount == true }
+        let choices = accounts.filter { $0.canSwitchMain == true }
+        if !main.isEmpty || !choices.isEmpty {
+            guard binding.management, [.controls, .editAccounts, .pools].allSatisfy(binding.scopes.contains),
+                  main.count == 1, let poolID = main.first?.poolId,
+                  choices.allSatisfy({ $0.poolId == poolID && $0.isMainAccount != true && $0.localAuthorization != .required })
+            else { throw ClientError.invalidSnapshot }
+        }
         guard pools.allSatisfy({ $0.id.isWireID && $0.name.isLabel }),
             accounts.allSatisfy({ account in
                 account.id.isWireID && account.displayName.isLabel && account.planType.isLabel

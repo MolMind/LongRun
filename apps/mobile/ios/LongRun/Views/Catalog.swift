@@ -2,6 +2,12 @@ import SwiftUI
 
 struct Accounts: View {
     @Environment(MobileStore.self) private var store
+    private struct SwitchRequest: Identifiable {
+        let id = UUID()
+        let device: DeviceState
+        let account: CatalogAccount
+    }
+    @State private var switchRequest: SwitchRequest?
     @State private var dragKey = UUID()
     @State private var query = ""
     @State private var filter: AccountListFilter = .all
@@ -44,6 +50,16 @@ struct Accounts: View {
                 }
             }
         }.screenScroll().id(store.selectedId)
+            .onChange(of: store.selectedId) { _, _ in switchRequest = nil }
+            .alert(item: $switchRequest) { request in
+                Alert(title: Text("切换 Codex 主窗口账号？"),
+                      message: Text("将在「\(request.device.name)」空闲时重开主窗口，默认登录改为「\(request.account.displayName)」。共用登录的命令行也会受影响。不会发送消息。"),
+                      primaryButton: .cancel(Text("取消")),
+                      secondaryButton: .default(Text("确认切换")) {
+                          guard store.selectedId == request.device.id else { return }
+                          update(request.account, device: request.device, action: .switchMain)
+                      })
+            }
     }
 
     private func matches(_ account: CatalogAccount, snapshot: DeviceSnapshot) -> Bool {
@@ -69,6 +85,9 @@ struct Accounts: View {
                     Text(account.displayName).font(.subheadline.weight(.semibold)).lineLimit(1).truncationMode(.middle)
                     HStack(spacing: 6) {
                         MobilePlanBadge(account.planType)
+                        if account.isMainAccount == true {
+                            Text("主窗口").font(.caption2.weight(.medium)).foregroundStyle(Color.muted)
+                        }
                         if let until = account.subscriptionUntil {
                             Text(subscriptionRemaining(until)).font(.caption2).foregroundStyle(Color.muted)
                         }
@@ -84,6 +103,11 @@ struct Accounts: View {
                     ProgressView().controlSize(.small)
                 } else if device.canEditAccounts(at: now) {
                     Menu {
+                        if account.canSwitchMain == true, device.binding.scopes.contains(.controls) {
+                            Button("切换主窗口账号", systemImage: "arrow.left.arrow.right") {
+                                switchRequest = SwitchRequest(device: device, account: account)
+                            }
+                        }
                         if account.canRefresh == true {
                             Button("刷新额度", systemImage: "arrow.clockwise") {
                                 update(account, device: device, action: .refresh)

@@ -9,10 +9,12 @@ enum SkinTheme: String, CaseIterable, Codable {
     case crows = "Crows"
     case meadow = "Meadow"
     case daisy = "Daisy"
+    case iMiss = "IMiss"
+    case video = "Video"
 
     var extraArt: [String] {
         switch self {
-        case .dragon, .daisy: []
+        case .dragon, .daisy, .iMiss, .video: []
         case .meadow: ["Sunlit"]
         case .whale: ["Punch"]
         case .eyes: ["Gaze"]
@@ -32,6 +34,8 @@ enum SkinTheme: String, CaseIterable, Codable {
         case .crows: "鸦影月读"
         case .meadow: "暮光书页"
         case .daisy: "Bug 止步"
+        case .iMiss: "初雪来信"
+        case .video: "启动视频"
         }
     }
     var edition: String {
@@ -44,6 +48,8 @@ enum SkinTheme: String, CaseIterable, Codable {
         case .crows: "宇智波鼬"
         case .meadow: "Claude · 写实"
         case .daisy: "Claude · 卡通"
+        case .iMiss: "爱妳斯"
+        case .video: "视频版"
         }
     }
 
@@ -69,7 +75,7 @@ enum SkinTheme: String, CaseIterable, Codable {
         switch self {
         case .dragon: 3
         case .whale: 3 + Self.diagnostics.count
-        case .eyes, .eclipse, .limitless, .meadow, .daisy, .crows: 0  // The shader composites the lettering with the art.
+        default: 0  // The artwork already includes its lettering.
         }
     }
 

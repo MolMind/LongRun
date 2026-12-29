@@ -58,7 +58,7 @@ extension PanelModel {
         if let pool = book.accounts[index].poolID, journal.state.guards[pool]?.accountID == profile.id,
             !reading.lowForGuard, reading.usable(at: time, for: profile.account) {
             rotationChecks[pool] = nil
-            rotationNotes[pool] = nil
+            if journal.state.guards[pool]?.isMonitor != true { rotationNotes[pool] = nil }
         }
     }
 
@@ -204,6 +204,8 @@ extension PanelModel {
             guard !Task.isCancelled, epoch == connectionEpoch else { return }
             do { try journal.update { $0.importWindowHistory(samples) } } catch { failure(error) }
         }
+        await discoverMain(force: urgent)
+        guard online, epoch == connectionEpoch, busy == nil else { return }
         if let id = window, Desktop.running(id) == nil {
             do { try pause(id, changed: false) } catch { failure(error) }
             window = nil
@@ -226,7 +228,7 @@ extension PanelModel {
         }
         func checkWindow(_ account: Profile) async -> Bool {
             guard busy == nil, online, epoch == connectionEpoch, !Task.isCancelled,
-                let endpoint = Desktop.running(account.id), !account.needsLogin
+                let endpoint = Desktop.running(account.id), !endpoint.isNative, !account.needsLogin
             else { return false }
             do {
                 if try await observeCodex(account, endpoint: endpoint, epoch: epoch) {
@@ -251,8 +253,12 @@ extension PanelModel {
             _ = await poll(profile)
             guard busy == nil, online, epoch == connectionEpoch, !Task.isCancelled else { return }
             now = Date()
-            guard let latest = book.accounts.first(where: { $0.id == profile.id }),
-                  latest.current(at: now)?.lowForGuard == true else { continue }
+            guard let latest = book.accounts.first(where: { $0.id == profile.id }), let reading = latest.current(at: now)
+            else { continue }
+            if !reading.lowForGuard {
+                if let value = reading.limiting?.remaining, value <= 10 { await prepareSpare(for: latest, epoch: epoch) }
+                continue
+            }
             checked.insert(latest.id)
             if mainGuard?.accountID == latest.id {
                 await observeLocal(epoch: epoch)
@@ -273,6 +279,19 @@ extension PanelModel {
         for profile in book.accounts where !bound.contains(profile.id) {
             if await poll(profile), let deadline, Date() >= deadline { break }
         }
+    }
+
+    // Preparation is read-only. Eligibility is checked again immediately
+    // before rotation, even when the preliminary probe succeeded.
+    private func prepareSpare(for source: Profile, epoch: UUID) async {
+        guard let pool = source.poolID, let binding = journal.state.guards[pool], !binding.isMonitor,
+              binding.accountID == source.id, !remoteOperations.contains(pool), !syncingAccounts,
+              (nextPreparation[pool] ?? .distantPast) <= Date(), preparingSpare.insert(pool).inserted else { return }
+        defer { preparingSpare.remove(pool) }
+        nextPreparation[pool] = Date().addingTimeInterval(120)
+        let spare = try? await verifiedGuardCandidates(in: pool, replacing: source.id).first
+        guard online, connectionEpoch == epoch, journal.state.guards[pool] == binding, busy == nil else { return }
+        if spare == nil { rotationNotes[pool] = "额度 ≤ 10%，同池暂无已核实的备用账号。" }
     }
 
     private func observeCodex(_ account: Profile, endpoint: Endpoint, epoch: UUID) async throws -> Bool {

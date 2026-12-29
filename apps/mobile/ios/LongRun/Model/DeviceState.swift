@@ -49,7 +49,7 @@ struct CatalogReceipt: Codable, Equatable {
 }
 
 struct AccountEdit: Codable, Equatable {
-    enum Action: String, Codable { case move, refresh, reorder }
+    enum Action: String, Codable { case move, refresh, reorder, switchMain }
     let operationId: String
     let deviceId: String
     let pairingId: String
@@ -67,6 +67,10 @@ struct AccountEdit: Codable, Equatable {
         guard let profile = snapshot.accounts.first(where: { $0.id == accountId }) else { return false }
         switch action {
         case .move: return profile.poolId == poolId
+        case .switchMain:
+            return profile.isMainAccount == true && profile.canSwitchMain != true &&
+                snapshot.accounts.filter { $0.isMainAccount == true }.count == 1 &&
+                (snapshot.catalogVersion ?? 0) > catalogVersion
         case .refresh: return profile.localAuthorization == .verified && profile.quotaCheckedAt != nil
         case .reorder: return snapshot.accounts.map(\.id) == accountIds && (snapshot.catalogVersion ?? 0) > catalogVersion
         }
@@ -302,6 +306,12 @@ struct DeviceState: Identifiable, Equatable {
         case .move:
             guard canEditPools(at: now), poolId != current.poolId,
                 poolId == nil || snapshot.pools.contains(where: { $0.id == poolId }) else { throw ClientError.restricted }
+        case .switchMain:
+            guard poolId == nil, current.canSwitchMain == true, current.isMainAccount != true,
+                  current.localAuthorization != .required, let pool = current.poolId,
+                  binding.scopes.contains(.controls), binding.scopes.contains(.pools),
+                  snapshot.accounts.contains(where: { $0.isMainAccount == true && $0.poolId == pool })
+            else { throw ClientError.restricted }
         case .refresh:
             guard poolId == nil, current.canRefresh == true else { throw ClientError.restricted }
         case .reorder:

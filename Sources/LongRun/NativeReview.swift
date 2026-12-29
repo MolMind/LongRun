@@ -57,6 +57,30 @@ extension PanelReview {
                 }
                 return total / (3 * w * h)
             }
+            if theme == .iMiss {
+                // Check for a new patch of white snow below the letters when the heart is drawn.
+                func count(_ time: Float, fromRow: Int = 0, _ match: (UInt8, UInt8, UInt8) -> Bool) throws -> Int {
+                    let frame = try pixels(at: time)
+                    return stride(from: fromRow * w * 4, to: frame.count, by: 4).count {
+                        match(frame[$0 + 2], frame[$0 + 1], frame[$0])
+                    }
+                }
+                let first = try count(0.43) { _, g, b in g > 150 && b > 170 }
+                let words = try count(1.5) { _, g, b in g > 150 && b > 170 }
+                func snowBelowWords(_ time: Float) throws -> Int {
+                    try count(time, fromRow: h * 2 / 3) { r, g, b in r > 150 && g > 165 && b > 176 }
+                }
+                let heart = try snowBelowWords(1.87) - snowBelowWords(1.5)
+                let sketch = try average(2.81)
+                let gold = try count(3.32) { r, g, b in r > 145 && g > 65 && Int(r) - Int(b) > 45 }
+                let wash = try average(4.08), color = try average(5.5)
+                guard first > 10, words > first * 2, heart > w * h / 1000, gold > 8, (4...55).contains(sketch),
+                    wash > sketch, color > wash, color > 95
+                else {
+                    throw Failure("I Miss \(w)×\(h) · \(first), \(words), \(heart), \(sketch), \(gold), \(wash), \(color)")
+                }
+                continue
+            }
             if theme == .meadow {
                 let field = try average(1.1), page = try average(1.94), study = try average(3.1)
                 guard min(field, study) > 55, page > max(field, study) + 10 else {
@@ -119,7 +143,7 @@ extension PanelReview {
             }
         }
         print("PASS custom tooltip placement in compact window and menu")
-        let model = try PanelModel(demo: true)
+        let model = try PanelModel(demo: true, snapshot: true)
         model.load(.empty)
         let client = ClientWindow(model: model)
         let hosting = NSHostingView(rootView: Panel(model: model))
@@ -257,9 +281,12 @@ extension PanelReview {
         guard model.page == .skins else { throw Failure("skins shortcut") }
         try checkSkinTracking()
         guard !model.skins.enabled else { throw Failure("unexpected default skin") }
-        for theme in SkinTheme.allCases {
+        for theme in SkinTheme.allCases where theme != .video {
+            guard let item = model.skins.library.installed[theme.rawValue],
+                let cover = model.skins.library.installedCover(item), cover.isValid
+            else { throw Failure("missing skin cover \(theme)") }
             guard let renderer = SkinRenderer(speed: 1, theme: theme, files: model.skins.library.files(theme.rawValue)) else { throw Failure("skin renderer \(theme)") }
-            if [.eclipse, .limitless, .crows, .meadow, .daisy].contains(theme) {
+            if [.eclipse, .limitless, .crows, .meadow, .daisy, .iMiss].contains(theme) {
                 try checkSkinFrames(renderer, theme: theme)
             }
         }
@@ -302,7 +329,7 @@ extension PanelReview {
         }
         try await click(1124, 61)
         guard model.skins.active == .crows else { throw Failure("apply crows") }
-        for (theme, x) in [(SkinTheme.meadow, 275.0), (.daisy, 590.0)] {
+        for (theme, x) in [(SkinTheme.meadow, 275.0), (.daisy, 590.0), (.iMiss, 965.0)] {
             let previous = model.skins.active
             try await click(116, 61)
             try await click(x, 690)
@@ -313,6 +340,37 @@ extension PanelReview {
         }
         try await click(1124, 61)
         guard !model.skins.enabled else { throw Failure("restore default skin") }
+        for (id, seconds) in [("Kon", 7.0), ("Makima", 6.0)] {
+            model.skins.openID(id)
+            guard let item = model.skins.selectedItem, item.template == .video, item.duration == seconds,
+                model.skins.library.installedCover(item)?.isValid == true,
+                let url = model.skins.library.files(id)["Video"], model.skins.speed == 1
+            else { throw Failure("video skin assets \(id)") }
+            model.skins.speed = 1.5
+            try await settle()
+            try await click(1124, 61)
+            guard model.skins.activeID == id else { throw Failure("apply \(id)") }
+            let movie = SkinMovie(frame: NSRect(x: 0, y: 0, width: 480, height: 300), url: url, speed: model.skins.speed)
+            client.contentView?.addSubview(movie)
+            defer { movie.pause(); movie.removeFromSuperview() }
+            movie.resume()
+            for _ in 0..<120 {
+                if movie.failed || (movie.ready && movie.elapsed > 0.1) { break }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            movie.fitVideo()
+            guard !movie.failed, movie.ready, movie.elapsed > 0 else { throw Failure("play \(id)") }
+            movie.pause()
+            let paused = movie.elapsed
+            try await Task.sleep(for: .milliseconds(100))
+            guard abs(movie.elapsed - paused) < 0.05 else { throw Failure("pause \(id)") }
+            movie.resume()
+            try await Task.sleep(for: .milliseconds(250))
+            guard movie.elapsed > paused + 0.2 else { throw Failure("resume \(id)") }
+            model.skins.apply()
+        }
+        model.skins.showingDetails = false
+        print("PASS Kon and Makima video skins, playback, pause, resume and independent settings")
         print("PASS skin renderer, preview resources and application controls")
         try await key("4", code: 21, command: true)
         guard model.page == .statistics else { throw Failure("statistics shortcut") }

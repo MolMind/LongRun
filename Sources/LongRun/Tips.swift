@@ -123,11 +123,12 @@ extension View {
 }
 
 enum OperationTip: Hashable {
-    case renamePool, deletePool, removeAccount, stopGuard, signIn, webLogin, pin, returnToMenu
+    case switchMain, renamePool, deletePool, removeAccount, stopGuard, signIn, webLogin, pin, returnToMenu
     case resetKey, copyAddress, copyKey
     case notify, quit, scene(DemoScenario), tasks(TaskFilter), accounts(AccountFilter)
     var title: String {
         switch self {
+        case .switchMain: "切换主窗口账号"
         case .renamePool: "重命名"
         case .deletePool: "删除资源池"
         case .removeAccount: "移除账号"
@@ -161,6 +162,7 @@ enum OperationTip: Hashable {
 
     var symbol: String {
         switch self {
+        case .switchMain: "arrow.left.arrow.right"
         case .renamePool: "pencil"
         case .deletePool, .removeAccount: "trash"
         case .stopGuard: "stop"

@@ -18,11 +18,8 @@ import LongRunCodex
                 try await runRelayHost()
                 return
             }
-            if args.count >= 2, args[1] == "--main-window" {
-                var accountID: UUID?
-                if args.count == 4, args[2] == "--account" { accountID = UUID(uuidString: args[3]) }
-                guard args.count == 2 || accountID != nil else { exit(2) }
-                try await Desktop.hostMain(accountID: accountID)
+            if args.count == 2, ["--main-window", "--main-window-background"].contains(args[1]) {
+                try await Desktop.hostMain(background: args[1] == "--main-window-background")
                 return
             }
             if probe {
@@ -46,6 +43,7 @@ import LongRunCodex
             case CodexIssue.quota: exit(4)
             case CodexIssue.model: exit(5)
             case CodexIssue.login: exit(6)
+            case CodexIssue.unsupported: exit(7)
             default: exit(1)
             }
         }

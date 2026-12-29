@@ -115,7 +115,7 @@ extension AccountAccessTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let home = try ProfileHome(id: UUID(), testingIn: root)
         guard home.test, home.store == "file" else { throw CodexIssue.isolated }
-        let backend = try Backend(home, installation: Installation(), standby: true, apiKey: true)
+        let backend = try await Backend(home, installation: Installation.checked(), standby: true, apiKey: true)
         do {
             try await backend.ready()
             let session = try CodexConnection(standby: backend)

@@ -67,3 +67,24 @@ extension ProfileHome {
         try importPackages(plugins.appending(path: "cache"), into: destination.appending(path: "cache"), levels: 1)
     }
 }
+
+extension ProfileHome {
+    /// Once per pool, never repopulate a package the user deliberately
+    /// removed. A non-portable legacy plugin must not block native startup.
+    func seedTools(from source: ProfileHome) async throws {
+        let marker = instanceLock.deletingLastPathComponent().appending(path: "tools-seeded.json")
+        guard try PrivateFiles.read(Bool.self, from: marker) != true else { return }
+        let lease = try FileLease(instanceLock)
+        defer { withExtendedLifetime(lease) {} }
+        do {
+            try await Task.detached(priority: .utility) { try copyMissingTools(from: source) }.value
+            try PrivateFiles.store(true, at: marker)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // Keep the original folders untouched. Existing packages remain
+            // authoritative and the next launch can retry missing ones.
+        }
+        try Task.checkCancellation()
+    }
+}

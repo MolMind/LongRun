@@ -51,10 +51,12 @@ test "$count" -ge 160
 for scene in empty overview accounts groups members login compactLogin stopGuard accountActions poolActions \
     accountTip poolTip menu-pinned menu-tip menu-compact menu-long compactScenarios compactActions filterOptions \
     keyImport tokenImport mixedAccounts quotaRefresh compactKey createTask createForAccount emptyTask createAPI addMember \
-    move choose waterfall waiting ringTip compactRings ringLimits apiOnly menu menu-empty compact groupScope attention boardList quotaDetail apiBoard poolFilter \
+    move choose waterfall waiting ringTip compactRings ringLimits apiOnly menu menu-empty compact groupScope attention boardList quotaDetail apiBoard boardStale poolFilter \
     filteredTasks compactBoard compactOverview compactWelcome boardNoPools taskSearch hoverTip dragPool dragAccount compactPool guardActive movedMembers compactMemberList statistics compactStatistics emptyStatistics \
     crows compactCrows \
     meadow compactMeadow daisy compactDaisy \
+    iMiss compactIMiss \
+    kon compactKon makima compactMakima \
     skins compactSkins dragonDetail compactDragonDetail smash compactSmash eclipse compactEclipse eyes compactEyes limitless compactLimitless; do
     for mode in light dark; do
         file="$scratch/render/$scene-$mode.png"

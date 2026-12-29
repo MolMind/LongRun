@@ -4,7 +4,7 @@ import LongRunCore
 @testable import LongRunCodex
 
 @MainActor struct GuardStorageTests {
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["LONGRUN_TEST_CODEX"] == "1"), arguments: [false, true], [false, true])
+    @Test(.serialized, .enabled(if: ProcessInfo.processInfo.environment["LONGRUN_TEST_CODEX"] == "1"), arguments: [false, true], [false, true])
     func archiveAfterSwitch(daily: Bool, existingFolders: Bool) async throws {
         let index = daily ? nil : UUID()
         var original: Backend?
@@ -32,7 +32,7 @@ import LongRunCore
                     try PrivateFiles.directory(other.home.appending(path: directory))
                 }
             }
-            let backend = try Backend(other, installation: Installation(), guardIndex: index)
+            let backend = try await Backend(other, installation: Installation.checked(), guardIndex: index)
             do {
                 try await backend.ready()
                 let link = try CodexConnection(other, endpoint: backend.endpoint)

@@ -79,7 +79,8 @@ final class DeviceChannel {
         let request = SyncRequest(
             deviceId: binding.deviceId, lastSnapshotVersion: prior.snapshot?.snapshotVersion ?? 0,
             lastSequence: prior.sequence, lastConnectionGeneration: prior.generation, full: true,
-            phoneInfo: binding.sealed == true ? phone.deviceInfo : nil, accountCards: binding.sealed == true ? true : nil)
+            phoneInfo: binding.sealed == true ? phone.deviceInfo : nil, accountCards: binding.sealed == true ? true : nil,
+            mainSwitch: binding.sealed == true && binding.scopes.contains(.controls) ? true : nil)
         try await send("sync.request", request)
     }
 
@@ -101,6 +102,9 @@ final class DeviceChannel {
     func update(_ command: AccountEdit) async throws {
         guard binding.management, binding.scopes.contains(.editAccounts) else { throw ClientError.restricted }
         guard command.deviceId == binding.deviceId, command.pairingId == binding.id else { throw ClientError.stale }
+        if command.action == .switchMain {
+            guard binding.scopes.contains(.controls), binding.scopes.contains(.pools) else { throw ClientError.restricted }
+        }
         try await send("catalog.update", command)
     }
 

@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import MetalKit
 import SwiftUI
@@ -6,6 +7,50 @@ private final class SkinCanvas: MTKView {
     var skip: (() -> Void)?
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) { skip?() }
+}
+
+// Keep playback on the same panel as Metal skins so that window handoffs,
+// focus changes and click-to-skip work identically for both.
+final class SkinMovie: NSView {
+    private let player: AVPlayer
+    private let video: AVPlayerLayer
+    private let speed: Float
+    private var fittedSize: CGSize = .zero
+    var skip: (() -> Void)?
+    var elapsed: Double { player.currentTime().seconds }
+    var failed: Bool { player.status == .failed || player.currentItem?.status == .failed }
+    var ready: Bool { video.isReadyForDisplay }
+
+    init(frame: NSRect, url: URL, speed: Double) {
+        self.speed = Float(speed)
+        let asset = AVURLAsset(url: url, options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue])
+        player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+        player.isMuted = true
+        player.allowsExternalPlayback = false
+        video = AVPlayerLayer(player: player)
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.cgColor
+        layer?.addSublayer(video)
+        fitVideo()
+    }
+    required init?(coder: NSCoder) { nil }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) { skip?() }
+    func resume() { player.rate = speed }
+    func pause() { player.pause() }
+    func fitVideo() {
+        let size = player.currentItem?.presentationSize ?? .zero
+        guard video.frame != bounds || size != fittedSize else { return }
+        fittedSize = size
+        let scale = bounds.width * size.height / max(1, bounds.height * size.width)
+        // Fill typical desktop windows. Preserve the title in narrow or ultrawide windows.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        video.videoGravity = (0.89...1.13).contains(scale) ? .resizeAspectFill : .resizeAspect
+        video.frame = bounds
+        CATransaction.commit()
+    }
 }
 
 // WindowServer returns windows front to back. A launch can replace the splash
@@ -51,7 +96,6 @@ struct SkinTracking {
 }
 
 @MainActor final class LaunchSkin: NSObject, ObservableObject {
-    static let duration = 4.15
     static let greeting = "欢迎回来，旅行者"
     private let store: UserDefaults?
     let library: SkinLibrary
@@ -70,7 +114,7 @@ struct SkinTracking {
         guard library.installed[selectedID] != nil else { return }
         activeID = activeID == selectedID ? nil : selectedID
         store?.set(activeID, forKey: "skin.theme")
-        if activeID == nil { close() }
+        if activeID == nil { close() } else { library.record(.apply, item: library.installed[selectedID]) }
     }
     func uninstall() {
         do {
@@ -110,6 +154,8 @@ struct SkinTracking {
     private var session: SkinTracking?
     private var playingID = ""
     private var playing = SkinTheme.dragon
+    private var duration: Double = 0
+    private var movie: SkinMovie? { window?.contentView as? SkinMovie }
 
     init(demo: Bool) {
         let defaults: UserDefaults? = demo ? nil : .standard
@@ -180,6 +226,7 @@ struct SkinTracking {
         case .pause:
             if pauseStart == nil {
                 (window?.contentView as? SkinCanvas)?.isPaused = true
+                movie?.pause()
                 window?.orderOut(nil)
             }
             return
@@ -190,10 +237,20 @@ struct SkinTracking {
             } else {
                 if let pauseStart, let motion, motion.start > 0 { motion.start += now - pauseStart }
                 if raise { window?.order(.above, relativeTo: Int(id)) }
-                if pauseStart != nil { (window?.contentView as? SkinCanvas)?.isPaused = false }
+                if pauseStart != nil {
+                    (window?.contentView as? SkinCanvas)?.isPaused = false
+                    movie?.resume()
+                }
             }
         }
-        guard let p = window, let motion, let view = p.contentView as? SkinCanvas else { return }
+        guard let p = window, let view = p.contentView else { return }
+        if movie?.failed == true {
+            unavailable = true
+            close()
+            return
+        }
+        // The player may report its presentation size only after the first layout.
+        movie?.fitVideo()
         if p.frame != rect {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -201,8 +258,9 @@ struct SkinTracking {
             layout(view, rect)
             CATransaction.commit()
         }
-        let t = motion.elapsed
-        if t >= Self.duration {
+        // Decode time is not playback time. Don't count loading or a paused handoff.
+        guard let t = movie?.elapsed ?? motion?.elapsed, t.isFinite else { return }
+        if t >= duration - 0.001 {
             close()
             return
         }
@@ -219,13 +277,14 @@ struct SkinTracking {
             }
         }
         CATransaction.commit()
-        let fade = Self.duration - 0.62
+        let fadeLength = playing == .video ? 0.18 : 0.62
+        let fade = duration - fadeLength
         if t > fade {
-            let u = min(1, (t - fade) / 0.62)
+            let u = min(1, (t - fade) / fadeLength)
             p.alphaValue = 1 - u * u * (3 - 2 * u)
         }
     }
-    private func layout(_ view: SkinCanvas, _ rect: CGRect) {
+    private func layout(_ view: NSView, _ rect: CGRect) {
         let edge = NSScreen.screens.contains { $0.frame == rect || $0.visibleFrame == rect }
         view.layer?.cornerRadius = edge ? 0 : 18
         view.layer?.cornerCurve = .continuous
@@ -251,10 +310,26 @@ struct SkinTracking {
         }
     }
     private func show(_ rect: CGRect, _ id: CGWindowID) {
-        guard let motion = SkinRenderer(speed: rate(playingID), theme: playing, files: library.files(playingID)) else {
+        guard let item = library.installed[playingID] else { close(); return }
+        duration = item.duration
+        let files = library.files(playingID)
+        let frame = NSRect(origin: .zero, size: rect.size)
+        let view: NSView
+        if playing == .video, let url = files["Video"] {
+            let video = SkinMovie(frame: frame, url: url, speed: rate(playingID))
+            video.skip = { [weak self] in self?.close() }
+            view = video
+        } else if let renderer = SkinRenderer(speed: rate(playingID), theme: playing, files: files) {
+            self.motion = renderer
+            let canvas = SkinCanvas(frame: frame, device: renderer.device)
+            canvas.skip = { [weak self] in self?.close() }
+            canvas.preferredFramesPerSecond = 60
+            canvas.colorPixelFormat = .bgra8Unorm
+            canvas.delegate = renderer
+            view = canvas
+        } else {
             unavailable = true; close(); return
         }
-        self.motion = motion
         let p = NSPanel(
             contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false,
             screen: nil)
@@ -266,13 +341,8 @@ struct SkinTracking {
         p.hidesOnDeactivate = false
         p.level = .normal
         p.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]
-        let view = SkinCanvas(frame: NSRect(origin: .zero, size: rect.size), device: motion.device)
-        view.skip = { [weak self] in self?.close() }
         view.wantsLayer = true
         p.contentView = view
-        view.preferredFramesPerSecond = 60
-        view.colorPixelFormat = .bgra8Unorm
-        view.delegate = motion
         for _ in 0..<playing.layerCount {
             let label = CATextLayer()
             label.opacity = 0
@@ -287,13 +357,16 @@ struct SkinTracking {
         window = p
 
         p.order(.above, relativeTo: Int(id))
-        view.draw()
+        (view as? SkinCanvas)?.draw()
+        movie?.resume()
+        library.record(session?.preview == nil ? .play : .preview, item: library.installed[playingID])
     }
     private func close() {
         tracking?.invalidate()
         tracking = nil
         session = nil
         (window?.contentView as? SkinCanvas)?.isPaused = true
+        movie?.pause()
         motion = nil
         labels = []
 

@@ -148,27 +148,37 @@ extension PanelModel {
 
     func phoneSnapshot(hostID: String, forceAdvance: Bool = false) -> [String: Any] {
         let titles = Dictionary(conversations.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
-        return pairingProjection.snapshot(hostID: hostID, book: book, watch: journal.state, titles: titles, sessionDetails: remoteOffers, forceAdvance: forceAdvance)
+        var details = [String: [String: Any]]()
+        if online, busy == nil, !accounts.switchingInstance {
+            for id in remoteOffers.keys {
+                guard let (_, offer) = liveOffer(id), let payload = offer.payload else { continue }
+                details[id] = offer.prompt == nil ? ["controls": [payload]] : ["pendingDecision": payload]
+            }
+        }
+        return pairingProjection.snapshot(hostID: hostID, book: book, watch: journal.state, titles: titles,
+                                          sessionDetails: details, main: phoneMain, forceAdvance: forceAdvance)
     }
 
     private func handleCatalog(_ command: PhoneRequest, service: MacPairingService) async {
         guard let operation = command.payload["operationId"] as? String else { return }
         let hostID = service.identity.deviceId
         do {
-            guard !demo, !snapshot, online, busy == nil, !syncingAccounts, service.authorized(command) else {
+            guard !demo, !snapshot, online, busy == nil, !syncingAccounts, !accounts.switchingInstance, service.authorized(command) else {
                 throw StorageError.busy
             }
             _ = phoneSnapshot(hostID: hostID)
             let protected = Set(journal.state.guards.values.compactMap(\.accountID))
-                .union(launchingAccountIDs).union(openingIsolatedIDs)
+                .union(launchingAccountIDs).union(openingIsolatedIDs).union(openAccountIDs)
             let locks = PhoneCatalog.Locks(guardedPools: Set(book.pools.map(\.id).filter(guardedPool)),
-                apiPools: activeAPIs, accounts: protected)
+                apiPools: activeAPIs, accounts: protected, main: phoneMain)
             let result = try commit {
                 try PhoneCatalog.apply(command, hostID: hostID, version: pairingProjection.catalogVersion,
                                        locks: locks, to: &$0)
             }
             switch result {
             case .refresh(let account): try await readAccount(account)
+            case .switchMain(let account):
+                try await switchFromPhone(account, command: command, service: service)
             case .deleted(let id):
                 services.removeValue(forKey: id)?.stop()
                 if selectedPoolID == id { selectedPoolID = nil }
@@ -186,148 +196,182 @@ extension PanelModel {
         if service.hasSubscribers { await service.publishSnapshot(payload: phoneSnapshot(hostID: hostID)) }
     }
 
+    private func liveOffer(_ id: String) -> (PhoneGuard, PhoneOffer)? {
+        guard let (entry, offer) = remoteOffers[id], offer.expires > Date(),
+              let record = journal.state.records[id], record.observedTurn == offer.turn,
+              PhoneGuard.resolve(id, book: book, watch: journal.state) == entry,
+              let endpoint = try? entry.endpoint() else { return nil }
+        if let prompt = offer.prompt {
+            guard record.status == (prompt.kind == .question ? .answer : .approval),
+                  let channel = remoteOfferChannels[id], channel.binding == entry, channel.endpoint == endpoint,
+                  channel.remotePrompts.contains(where: { $0.id == prompt.id && $0.revision == prompt.revision })
+            else { return nil }
+        } else if entry.control(for: record)?.id != offer.id { return nil }
+        return (entry, offer)
+    }
+
     private func handleRemoteAction(_ command: PhoneRequest, service: MacPairingService) async {
-        let operationID = command.payload["operationId"] as? String ?? ""
+        guard let operationID = command.payload["operationId"] as? String, let uuid = UUID(uuidString: operationID) else { return }
+        var version = 0
+        var attempted = false
         do {
-            guard online, !demo, !snapshot, busy == nil, UUID(uuidString: operationID) != nil else { throw PhoneOperationError.stale }
             let op = try PhoneOperation.parse(command, hostID: service.identity.deviceId)
-            guard let instance = UUID(uuidString: op.codexInstanceId),
-                  let guardEntry = PhoneGuard.resolve(thread: op.sessionId, instance: instance,
-                                                       book: book, watch: journal.state) else {
-                throw PhoneOperationError.stale
+            guard online, !demo, !snapshot, busy == nil, !accounts.switchingInstance,
+                  let (entry, offer) = liveOffer(op.sessionId), entry.instance.uuidString == op.codexInstanceId
+            else { throw PhoneOperationError.stale }
+            try offer.validate(op)
+            guard remoteOperations.insert(entry.poolID).inserted else { throw PhoneOperationError.conflict }
+            defer { remoteOperations.remove(entry.poolID); pendingWake = true }
+            let endpoint = try entry.endpoint()
+            func receipt(_ state: String, evidence: [String: Any]? = nil) async throws {
+                try await service.reply(to: command, type: "decision.receipt",
+                    payload: op.receipt(state, version: version + 1, evidence: evidence))
+                version += 1
             }
-            let managed = try ManagedPhoneChannel(binding: guardEntry)
-            defer { managed.close() }
-            try await managed.connect()
-            try await service.reply(to: command, type: "decision.receipt", payload: op.receipt("relayed", version: 1))
-            try await service.reply(to: command, type: "decision.receipt", payload: op.receipt("hostReceived", version: 2))
-            try await managed.configureRemoteManagement(sessionID: command.route.id, target: guardEntry.target)
-            if let prompt = managed.remotePrompts.first(where: { Self.remoteRequestID($0.requestID) == op.requestId }) {
-                let offer = PhoneOffer(kind: prompt.kind == RemotePromptKind.question ? PhoneOffer.Kind.question : PhoneOffer.Kind.approval,
-                                       turn: prompt.turnID, prompt: prompt)
-                try offer.validate(op)
+            func validate() throws {
+                try Task.checkCancellation()
+                guard online, busy == nil, !accounts.switchingInstance, pairingService === service,
+                      service.authorized(command), try entry.endpoint() == endpoint,
+                      PhoneGuard.resolve(op.sessionId, book: book, watch: journal.state) == entry,
+                      journal.state.records[op.sessionId]?.observedTurn == op.turnId,
+                      offer.expires > Date() else { throw PhoneOperationError.stale }
+            }
+            try await receipt("relayed")
+            try await receipt("hostReceived")
+            try validate()
+            var expectedTurn = op.turnId
+            if let prompt = offer.prompt {
+                // Use the same connection that received the request. A second
+                // connection cannot inherit either its lease or its reply rights.
+                guard let managed = remoteOfferChannels[op.sessionId], managed.binding == entry, managed.endpoint == endpoint,
+                      liveOffer(op.sessionId)?.1.prompt?.id == prompt.id else { throw PhoneOperationError.stale }
                 let decision = try op.decision(for: prompt)
+                try await receipt("validated")
+                try validate()
                 _ = try managed.claimRemotePrompt(promptID: prompt.id, claimantID: command.phoneID,
-                    sessionID: command.route.id, threadID: guardEntry.target.thread,
+                    sessionID: entry.sessionKey, threadID: entry.target.thread,
                     turnID: prompt.turnID, expectedRevision: prompt.revision)
-                try await service.reply(to: command, type: "decision.receipt", payload: op.receipt("validated", version: 3))
-                let request = RemoteActionRequest(claimantID: command.phoneID, sessionID: command.route.id,
-                    threadID: guardEntry.target.thread, turnID: prompt.turnID, promptID: prompt.id,
+                let request = RemoteActionRequest(id: uuid, claimantID: command.phoneID, sessionID: entry.sessionKey,
+                    threadID: entry.target.thread, turnID: prompt.turnID, promptID: prompt.id,
                     expectedRevision: prompt.revision, decision: decision)
-                let result = try await managed.respondToRemote(request) { [weak self] in
-                    guard let self, self.online, self.pairingService === service, service.authorized(command) else {
-                        throw CodexIssue.ownership
-                    }
+                let result = try await managed.respondToRemote(request) {
+                    try validate()
+                    attempted = true
                 }
                 guard case .committed = result else { throw PhoneOperationError.conflict }
-                try await service.reply(to: command, type: "decision.receipt", payload: op.receipt("codexAccepted", version: 4))
-                let evidence = try await self.refreshRemoteTarget(guardEntry, operation: op, command: command)
-                try await service.reply(to: command, type: "session.event", payload: evidence.message)
-                try await service.reply(to: command, type: "decision.receipt", payload: op.receipt("observed", version: 5, evidence: evidence.evidence))
-                return
+                for _ in 0..<30 {
+                    let current = managed.remoteLedgerSnapshot().prompts[prompt.id]
+                    if current?.resolvedAt != nil || current?.observedAt != nil { break }
+                    try await Task.sleep(for: .milliseconds(120))
+                }
+                guard let current = managed.remoteLedgerSnapshot().prompts[prompt.id], current.operationID == uuid,
+                      current.observedAt != nil || (current.resolvedAt != nil && current.resolutionSource == .codex)
+                else { throw PhoneOperationError.unknown }
+            } else {
+                let channel = try ManagedPhoneChannel(binding: entry)
+                defer { channel.close() }
+                try await channel.connect()
+                try validate()
+                try await receipt("validated")
+                func validateOffer() throws {
+                    try validate()
+                    guard liveOffer(op.sessionId)?.1.id == offer.id else { throw PhoneOperationError.stale }
+                }
+                func beforeWrite() throws {
+                    try validateOffer()
+                    try journal.update { try $0.claimPhoneControl(entry.target, turn: op.turnId, interrupt: op.action == .pause) }
+                    attempted = true
+                }
+                if let control = try op.control() {
+                    expectedTurn = try await channel.followUp(turn: op.turnId, text: control.text,
+                                                              client: control.client, validate: validateOffer, beforeStart: beforeWrite)
+                } else {
+                    try await channel.interrupt(turn: op.turnId, validate: beforeWrite)
+                }
             }
-            let controls = try op.control()
-            switch op.action {
-            case .pause:
-                try await managed.interrupt(turn: op.turnId)
-            case .followUp:
-                guard let controls else { throw PhoneOperationError.rejected }
-                _ = try await managed.followUp(turn: op.turnId, text: controls.text, client: controls.client)
-            case .resume:
-                _ = try await managed.resume(turn: op.turnId, client: controls?.client ?? UUID())
-            default: throw PhoneOperationError.stale
-            }
-            try await service.reply(to: command, type: "decision.receipt", payload: op.receipt("validated", version: 3))
-            try await service.reply(to: command, type: "decision.receipt", payload: op.receipt("codexAccepted", version: 4))
-            let evidence = try await refreshRemoteTarget(guardEntry, operation: op, command: command)
+            remoteOffers.removeValue(forKey: op.sessionId)
+            try await receipt("codexAccepted")
+            let evidence = try await refreshRemoteTarget(entry, operation: op, command: command,
+                                                          expected: expectedTurn, endpoint: endpoint, service: service)
             try await service.reply(to: command, type: "session.event", payload: evidence.message)
-            try await service.reply(to: command, type: "decision.receipt", payload: op.receipt("observed", version: 5, evidence: evidence.evidence))
+            try await receipt("observed", evidence: evidence.evidence)
         } catch {
-            let text = error is PhoneOperationError ? "请求已过期或会话已更新" : (error as? CodexIssue)?.message ?? "Mac 未接受此请求，请核对原会话。"
-            try? await service.reply(to: command, type: "decision.receipt",
-                                    payload: ["operationId": operationID, "sourceDeviceId": service.identity.deviceId,
-                                              "codexInstanceId": command.payload["codexInstanceId"] as? String ?? "unknown",
-                                              "sessionId": command.payload["sessionId"] as? String ?? "unknown",
-                                              "turnId": command.payload["turnId"] as? String ?? "unknown",
-                                              "requestId": command.payload["requestId"] as? String ?? "unknown",
-                                              "receiptVersion": 1, "state": "rejected", "errorCode": text,
-                                              "updatedAt": ISO8601DateFormatter().string(from: Date())])
+            let reason: PhoneOperationError = attempted ? .unknown : (error as? PhoneOperationError ?? .rejected)
+            if attempted, let id = command.payload["sessionId"] as? String { remoteOffers.removeValue(forKey: id) }
+            var payload = command.payload.filter { ["operationId", "codexInstanceId", "sessionId", "turnId", "requestId"].contains($0.key) }
+            payload["sourceDeviceId"] = service.identity.deviceId
+            payload["receiptVersion"] = version + 1
+            payload["state"] = reason.rawValue
+            payload["updatedAt"] = ISO8601DateFormatter().string(from: Date())
+            try? await service.reply(to: command, type: "decision.receipt", payload: payload)
         }
     }
 
-    private static func remoteRequestID(_ id: RemoteRequestID) -> String {
-        switch id { case .integer(let value): return String(value); case .string(let value): return value }
-    }
-
-    private func refreshRemoteTarget(_ entry: PhoneGuard, operation op: PhoneOperation, command: PhoneRequest) async throws -> (message: [String: Any], evidence: [String: Any]) {
+    private func refreshRemoteTarget(_ entry: PhoneGuard, operation op: PhoneOperation, command: PhoneRequest,
+                                     expected: String, endpoint: Endpoint, service: MacPairingService) async throws
+        -> (message: [String: Any], evidence: [String: Any]) {
         guard let profile = book.members(entry.poolID).first(where: { $0.id == entry.profileID }) else { throw PhoneOperationError.unknown }
-        let endpoint = try entry.endpoint()
         let threads: [LiveThread]
-        switch entry.target.environment {
-        case .daily: threads = try await accounts.observeMain(profile, usage: journal.state.usageCursors)
-        case .isolated: threads = try await accounts.observe(profile, receipts: [:], usage: journal.state.usageCursors,
-                                                               tracked: [entry.target])
+        let daily = entry.target.environment == .daily
+        if daily {
+            threads = try await accounts.observeMain(profile, usage: journal.state.usageCursors)
+        } else {
+            threads = try await accounts.observe(profile, receipts: [:], usage: journal.state.usageCursors,
+                tracked: Set(journal.state.records.values.filter { $0.poolID == entry.poolID }.map(\.target)))
         }
-        let daily: Bool
-        if case .daily = entry.target.environment { daily = true } else { daily = false }
+        guard online, service.authorized(command), pairingService === service, try entry.endpoint() == endpoint,
+              journal.state.guards[entry.poolID]?.authorization == entry.guardGrant,
+              journal.state.records[op.sessionId]?.authorization == entry.recordGrant,
+              let thread = threads.first(where: { !$0.usageOnly && $0.observation.target == entry.target }),
+              thread.observation.turn == expected else { throw PhoneOperationError.unknown }
         try reconcile(threads, account: profile, instance: daily ? nil : endpoint.instance,
                       main: daily ? journal.state.guards[entry.poolID] : nil)
-        let payload = phoneSnapshot(hostID: pairingService?.identity.deviceId ?? "", forceAdvance: false)
-        guard let instance = (payload["instances"] as? [[String: Any]])?.first(where: { $0["codexInstanceId"] as? String == entry.instance.uuidString }),
-              let session = (instance["sessions"] as? [[String: Any]])?.first(where: { $0["sessionId"] as? String == entry.target.thread }) else {
-            throw PhoneOperationError.unknown
-        }
-        let base = pairingService?.lastSnapshot(for: command) ?? (payload["snapshotVersion"] as? Int ?? 1)
-        var eventSession = session
-        eventSession["sourceRevision"] = (session["sourceRevision"] as? Int ?? 0) + 1
-        let eventID = UUID().uuidString
-        let message: [String: Any] = ["eventId": eventID, "eventType": op.action.event, "deviceId": pairingService?.identity.deviceId ?? "",
-            "codexInstanceId": entry.instance.uuidString, "sessionId": entry.target.thread, "baseSnapshotVersion": base,
-            "nextSnapshotVersion": base + 1, "lastSyncedAt": ISO8601DateFormatter().string(from: Date()), "session": eventSession,
-            "operationId": op.operationId, "turnId": op.turnId, "requestId": op.requestId]
-        let evidence: [String: Any] = ["eventId": eventID, "eventType": op.action.event, "operationId": op.operationId,
-            "turnId": op.turnId, "requestId": op.requestId, "sourceRevision": eventSession["sourceRevision"]!]
-        return (message, evidence)
+        let payload = phoneSnapshot(hostID: service.identity.deviceId)
+        guard let instance = (payload["instances"] as? [[String: Any]])?.first(where: { $0["codexInstanceId"] as? String == op.codexInstanceId }),
+              let session = (instance["sessions"] as? [[String: Any]])?.first(where: { $0["sessionId"] as? String == op.sessionId }),
+              let base = service.lastSnapshot(for: command) else { throw PhoneOperationError.unknown }
+        return try op.event(session: session, base: base)
     }
 
     private func refreshRemoteOffers(_ service: MacPairingService) async {
-        guard let phone = service.phones.first(where: { $0.managed && $0.connected }) else { return }
-        var next = [String: [String: Any]]()
-        for record in journal.state.records.values {
-            guard let entry = PhoneGuard.resolve(record.target.id, book: book, watch: journal.state) else { continue }
-            do {
-                if [.approval, .answer].contains(record.status) {
-                    let channel: ManagedPhoneChannel
-                    if let current = remoteOfferChannels[record.target.id] { channel = current }
-                    else {
-                        channel = try ManagedPhoneChannel(binding: entry)
-                        remoteOfferChannels[record.target.id] = channel
-                        try await channel.connect()
-                        try await channel.configureRemoteManagement(sessionID: phone.phoneID, target: entry.target)
-                    }
-                    guard let prompt = channel.remotePrompts.first else { continue }
-                    let kind: PhoneOffer.Kind = prompt.kind == .question ? .question : .approval
-                    let offer = PhoneOffer(kind: kind, turn: prompt.turnID, prompt: prompt)
-                    if let payload = offer.payload { next[record.target.id] = ["pendingDecision": payload] }
-                } else {
-                    let kind: PhoneOffer.Kind?
-                    switch record.status {
-                    case .running: kind = .pause
-                    case .cancelled: kind = .resume
-                    case .resting, .completed, .ended: kind = .followUp
-                    default: kind = nil
-                    }
-                    if let kind {
-                        let offer = PhoneOffer(kind: kind, turn: record.target.thread, prompt: nil,
-                                               stableID: PrivateFiles.fingerprint("phone-control", kind.rawValue, record.target.id))
-                        if let payload = offer.payload { next[record.target.id] = ["controls": [payload]] }
-                    }
-                }
-            } catch {
-                remoteOfferChannels.removeValue(forKey: record.target.id)?.close()
+        guard !accounts.switchingInstance, busy == nil else { return }
+        let enabled = online && service.hasSubscribers && service.phones.contains { $0.managed && $0.connected }
+        for (id, channel) in remoteOfferChannels where !remoteOperations.contains(channel.binding.poolID) {
+            let status = journal.state.records[id]?.status
+            if !enabled || (status != .approval && status != .answer) || channel.remoteInvalidated
+                || PhoneGuard.resolve(id, book: book, watch: journal.state) != channel.binding
+                || (try? channel.binding.endpoint()) != channel.endpoint {
+                remoteOfferChannels.removeValue(forKey: id)?.close()
             }
         }
-        remoteOffers = next
+        guard enabled else { remoteOffers.removeAll(); return }
+        remoteOffers = remoteOffers.filter { liveOffer($0.key) != nil }
+        for (id, record) in journal.state.records {
+            guard pairingService === service, !Task.isCancelled, !accounts.switchingInstance, busy == nil else { return }
+            guard let entry = PhoneGuard.resolve(id, book: book, watch: journal.state),
+                  !remoteOperations.contains(entry.poolID), remoteOffers[id] == nil, (try? entry.endpoint()) != nil else { continue }
+            if let offer = entry.control(for: record) {
+                remoteOffers[id] = (entry, offer)
+                continue
+            }
+            do {
+                let channel: ManagedPhoneChannel
+                if let existing = remoteOfferChannels[id] { channel = existing }
+                else {
+                    channel = try ManagedPhoneChannel(binding: entry)
+                    remoteOfferChannels[id] = channel
+                    try await channel.connect()
+                    guard !accounts.switchingInstance, busy == nil, pairingService === service,
+                          PhoneGuard.resolve(id, book: book, watch: journal.state) == entry else { throw PhoneOperationError.stale }
+                    try await channel.configureRemoteManagement(sessionID: entry.sessionKey, target: entry.target)
+                }
+                guard let prompt = channel.remotePrompts.first(where: { $0.turnID == record.observedTurn }) else { continue }
+                let kind: PhoneOffer.Kind = prompt.kind == .question ? .question : .approval
+                remoteOffers[id] = (entry, PhoneOffer(kind: kind, turn: prompt.turnID, prompt: prompt))
+            } catch {
+                remoteOfferChannels.removeValue(forKey: id)?.close()
+            }
+        }
     }
 
     private func maintainConnection(to service: MacPairingService) {
@@ -339,8 +383,8 @@ extension PanelModel {
                 guard inviting || service.hasGrants else { return }
                 if online {
                     if !service.isConnected { try? await service.start() }
+                    await refreshRemoteOffers(service)
                     if service.hasSubscribers {
-                        await refreshRemoteOffers(service)
                         await service.publishSnapshot(payload: phoneSnapshot(hostID: service.identity.deviceId))
                     }
                 }

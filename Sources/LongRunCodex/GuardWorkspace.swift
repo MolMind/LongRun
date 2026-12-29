@@ -89,7 +89,8 @@ struct GuardWorkspace: Sendable {
         let scratch = try PrivateFiles.directory(URL.temporaryDirectory.appending(path: UUID().uuidString))
         defer { try? FileManager.default.removeItem(at: scratch) }
         let process = Process()
-        process.executableURL = try Installation().cli
+        process.executableURL = try await Installation.checked().cli
+        guard endpoint.validSocket() else { throw CodexIssue.ownership }
         process.currentDirectoryURL = scratch
         process.environment = ["CODEX_HOME": origin.path, "HOME": scratch.path, "CFFIXED_USER_HOME": scratch.path,
                                "TMPDIR": scratch.path + "/", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8"]

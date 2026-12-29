@@ -2,6 +2,37 @@ import XCTest
 @testable import LongRun
 
 final class ModelTests: XCTestCase {
+    func testSwitchOnlyWithMatchingGrantAndVerifiedNewMain() throws {
+        var host = Demo.fixtures(managed: true)[0]
+        var snapshot = try XCTUnwrap(host.snapshot)
+        XCTAssertThrowsError(try host.prepareAccount(snapshot.accounts[1], action: .switchMain, poolId: nil,
+            version: 1, expectedGeneration: 1, now: .now))
+        snapshot.snapshotVersion = 2
+        snapshot.catalogVersion = 2
+        snapshot.accounts[0].isMainAccount = true
+        snapshot.accounts[1].canSwitchMain = true
+        XCTAssertThrowsError(try snapshot.validate(for: host.binding, now: .now))
+        snapshot.accounts[1].poolId = snapshot.accounts[0].poolId
+        try snapshot.validate(for: host.binding, now: .now)
+        let updated = try Wire.decode(DeviceSnapshot.self, from: Wire.encode(snapshot))
+        try host.replace(updated, sequence: 2, validUntil: .distantFuture, now: .now)
+        XCTAssertThrowsError(try host.prepareAccount(updated.accounts[1], action: .switchMain, poolId: nil,
+            version: 1, expectedGeneration: 1, now: .now))
+        let edit = try host.prepareAccount(updated.accounts[1], action: .switchMain, poolId: nil,
+            version: 2, expectedGeneration: 1, now: .now)
+        snapshot.snapshotVersion = 3
+        snapshot.appliedOperationId = edit.operationId
+        XCTAssertFalse(edit.confirmed(by: snapshot))
+        snapshot.accounts[0].isMainAccount = nil
+        snapshot.accounts[1].isMainAccount = true
+        snapshot.accounts[1].canSwitchMain = nil
+        XCTAssertFalse(edit.confirmed(by: snapshot))
+        snapshot.catalogVersion = 3
+        try host.replace(snapshot, sequence: 3, validUntil: .distantFuture, now: .now)
+        XCTAssertEqual(host.confirmedAccountOperationId, edit.operationId)
+        XCTAssertNil(host.pendingAccount)
+    }
+
     func testReorderAndMetadata() throws {
         var host = Demo.fixtures(managed: true)[0]
         let original = try XCTUnwrap(host.snapshot)
@@ -114,7 +145,28 @@ final class ModelTests: XCTestCase {
                     host.id, host.name, instances: [],
                     scopes: [.sessions]
                 ).binding, now: .now))
-        XCTAssertNil(Demo.fixtures()[1].snapshot?.poolQuota(.init(poolId: "home", name: "家庭池")))
+    }
+
+    func testPoolQuotaSkipsUnavailableAccountsAndCountsConfirmedZero() throws {
+        var snapshot = try XCTUnwrap(Demo.fixtures()[1].snapshot)
+        let pool = try XCTUnwrap(snapshot.pools.first)
+        XCTAssertEqual(snapshot.members(of: pool).count, 2)
+        XCTAssertEqual(snapshot.poolQuota(pool), 64)
+        snapshot.accounts.removeFirst()
+        XCTAssertNil(snapshot.poolQuota(pool))
+
+        func account(_ id: String, _ quota: Int?, _ authorization: CatalogAccount.Authorization = .verified,
+                     plan: String = "Plus") -> CatalogAccount {
+            .init(accountRecordId: id, displayName: id, planType: plan,
+                  localAuthorization: authorization, quota: quota, poolId: pool.id)
+        }
+        snapshot.accounts = [account("missing", nil), account("unverified", 80, .unknown),
+                             account("login", 20, .required), account("key", 100, plan: "API Key")]
+        XCTAssertNil(snapshot.poolQuota(pool))
+        snapshot.accounts.append(account("empty", 0))
+        XCTAssertEqual(snapshot.poolQuota(pool), 0)
+        snapshot.accounts[0] = account("missing", 64)
+        XCTAssertEqual(snapshot.poolQuota(pool), 32)
     }
 
     func testWrongBaseGapDuplicateAndNewGeneration() throws {

@@ -70,6 +70,26 @@ import Testing
         #expect((later["accounts"] as? [[String: Any]])?.first?["quota"] == nil)
     }
 
+    @Test func phonePoolReceivesConfirmedBalancesWithoutLosingWindowDetails() throws {
+        var book = Book()
+        let pool = try book.create(name: "额度测试")
+        func account(_ id: String, remaining: Double, allowed: Bool?) -> Profile {
+            var profile = Profile(owner: id, account: id, name: id, poolID: pool.id)
+            let window = QuotaWindow(id: "week", minutes: 10080, remaining: remaining, reset: now + 600)
+            profile.history.append(.init(account: id, checked: now, windows: [window], allowed: allowed))
+            return profile
+        }
+        book.accounts = [account("unknown", remaining: 87, allowed: nil),
+                         account("blocked", remaining: 45, allowed: false),
+                         account("empty", remaining: 0, allowed: false),
+                         account("ok", remaining: 64, allowed: true)]
+        let payload = RelayProjectionCache().snapshot(
+            hostID: identity.deviceId, book: book, watch: WatchState(), titles: [:], now: now)
+        let accounts = try #require(payload["accounts"] as? [[String: Any]])
+        #expect(accounts.map { $0["quota"] as? Int } == [nil, nil, 0, 64])
+        #expect(accounts.compactMap { $0["weekly"] as? Int } == [87, 45, 0, 64])
+    }
+
     @Test func scopeAndPhoneIdentityMustMatchApproval() throws {
         let phone = HostRelayIdentity()
         let approved = try grant(["session.read"], phone: phone)

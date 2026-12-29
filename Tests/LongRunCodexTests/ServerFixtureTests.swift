@@ -81,7 +81,7 @@ import Testing
     }
 
     /// Only a fresh, signed-out backend and a loopback Responses provider.
-    static func withThread(guardIndex: UUID? = nil, onBackend: ((Backend) -> Void)? = nil,
+    static func withThread(guardIndex: UUID? = nil, stableInstance: Bool = false, onBackend: ((Backend) -> Void)? = nil,
         _ run: @MainActor (FakeProvider, ProfileHome, CodexConnection, CodexConnection, String) async throws -> Void
     ) async throws {
         let service = try FakeProvider()
@@ -89,7 +89,8 @@ import Testing
         defer { service.http.stop() }
         let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let env = try ProfileHome(id: UUID(), testingIn: folder)
+        let accountHome = try ProfileHome(id: UUID(), testingIn: folder)
+        let env = try stableInstance ? ProfileHome(instance: #require(guardIndex), account: accountHome) : accountHome
         let config = """
             cli_auth_credentials_store = "file"
             model_provider = "fixture"
@@ -108,7 +109,7 @@ import Testing
             """
         try PrivateFiles.write(Data(config.utf8), to: env.home.appending(path: "config.toml"))
         guard env.test, env.store == "file" else { throw CodexIssue.isolated }
-        let backend = try Backend(env, installation: Installation(), guardIndex: guardIndex)
+        let backend = try await Backend(env, installation: Installation.checked(), guardIndex: guardIndex)
         do {
             try await backend.ready()
             let link = try CodexConnection(env, endpoint: backend.endpoint)

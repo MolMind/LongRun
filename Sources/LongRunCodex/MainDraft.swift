@@ -8,14 +8,16 @@ package struct MainDraft: Identifiable, Sendable {
     package let thread: String
     let selection: CFRange?
     let source: pid_t
-    let active: Bool
 
-    static func route(_ url: URL, allowed: Set<String>) -> String? {
-        let path = (url.fragment ?? "").hasPrefix("/local/") ? url.fragment! : url.path
+    static func route(_ url: URL, allowed: Set<String>?) -> String? {
+        guard let scheme = url.scheme, ["app", "codex"].contains(scheme) else { return nil }
+        let fragment = url.fragment ?? ""
+        let path = fragment.hasPrefix("/local/") ? fragment : url.path
         let parts = path.split(separator: "/")
-        guard parts.count == 2, parts[0] == "local", UUID(uuidString: String(parts[1])) != nil,
-              allowed.contains(String(parts[1])) else { return nil }
-        return String(parts[1])
+        guard parts.count == 2, parts[0] == "local" else { return nil }
+        let thread = String(parts[1])
+        guard UUID(uuidString: thread) != nil, allowed?.contains(thread) ?? true else { return nil }
+        return thread
     }
 
     enum Action { case wait, preserve, restored, fill }
@@ -46,7 +48,7 @@ package struct MainDraft: Identifiable, Sendable {
     }
 
     // Only inspect the focused composer and its own document. Never search other windows.
-    private static func editor(_ app: NSRunningApplication, allowed: Set<String>) -> (AXUIElement, String, String)? {
+    private static func editor(_ app: NSRunningApplication, allowed: Set<String>?) -> (AXUIElement, String, String)? {
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 0.25)
         guard let field = child(root, "AXFocusedUIElement"),
@@ -69,30 +71,39 @@ package struct MainDraft: Identifiable, Sendable {
         return nil
     }
 
-    package static func captureDraft(endpoint: Endpoint?, threads: [String]) -> MainDraft? {
-        guard AXIsProcessTrusted(), !threads.isEmpty else { return nil }
+    package static func captureDraft(endpoint: Endpoint?, threads: [String], manualMain: Bool = false,
+                                     manualAccount: UUID? = nil) -> MainDraft? {
+        let manual = manualMain || manualAccount != nil
+        guard AXIsProcessTrusted(), manual || !threads.isEmpty else { return nil }
+        if let manualAccount {
+            guard !manualMain, let endpoint, endpoint.isNative, running(manualAccount) == endpoint else { return nil }
+        }
         let app = endpoint.map { application($0) } ?? (try? mainApplication())
-        guard let app, let (field, thread, text) = editor(app, allowed: Set(threads)) else { return nil }
+        guard let app, !manualMain || (try? mainApplication()) == app else { return nil }
+        let known = threads.isEmpty ? nil : editor(app, allowed: Set(threads))
+        // For an explicitly requested window change the focused local
+        // conversation can be idle and absent from the live turn inventory.
+        guard let (field, thread, text) = known ?? (manual ? editor(app, allowed: nil) : nil) else { return nil }
         var selection: CFRange?
         if let value = attribute(field, "AXSelectedTextRange"), CFGetTypeID(value) == AXValueGetTypeID() {
             var range = CFRange()
             if AXValueGetValue(value as! AXValue, .cfRange, &range), range.location >= 0, range.length >= 0,
                range.location <= text.utf16.count, range.length <= text.utf16.count - range.location { selection = range }
         }
-        return MainDraft(text: text, thread: thread, selection: selection, source: app.processIdentifier, active: app.isActive)
+        return MainDraft(text: text, thread: thread, selection: selection, source: app.processIdentifier)
     }
 
-    package static func restoreDraft(_ draft: MainDraft, destination: Endpoint, account: UUID?) async -> Bool {
-        guard let app = application(destination), AXIsProcessTrusted() else { return false }
+    package static func restoreDraft(_ draft: MainDraft, destination: Endpoint?, account: UUID?) async -> Bool {
+        guard AXIsProcessTrusted(), destination != nil || account == nil,
+              let app = destination.map({ application($0) }) ?? (try? mainApplication()),
+              let start = app.launchDate, app.processIdentifier != draft.source else { return false }
         func valid() -> Bool {
-            !Task.isCancelled && !app.isTerminated &&
-                (account.map { running($0) } ?? mainEndpoint()) == destination
+            guard !Task.isCancelled, !app.isTerminated, app.launchDate == start else { return false }
+            if let account { return running(account) == destination }
+            if let destination { return mainEndpoint() == destination }
+            return mainEndpoint() == nil && (try? mainApplication()) == app
         }
         guard valid() else { return false }
-        if let account {
-            guard draft.active, NSWorkspace.shared.frontmostApplication?.processIdentifier == draft.source,
-                  running(account) == destination, app.activate(options: []) else { return false }
-        }
         var navigated = false
         for attempt in 0..<40 {
             guard valid() else { return false }
@@ -129,5 +140,38 @@ package struct MainDraft: Identifiable, Sendable {
             try? await Task.sleep(for: .milliseconds(150))
         }
         return false
+    }
+}
+
+extension Desktop {
+    // Deliver navigation only to the specific newly opened client. Never
+    // synthesize keystrokes, and never send a user message during navigation.
+    package static func reopenConversation(_ thread: String?) {
+        guard let thread, UUID(uuidString: thread) != nil, let app = try? mainApplication() else { return }
+        let started = app.launchDate
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !app.isTerminated, app.launchDate == started, (try? mainApplication()) == app,
+                  app.isActive, CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown) > 1.5,
+                  CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown) > 1.5 else { return }
+            let event = NSAppleEventDescriptor(eventClass: AEEventClass(kInternetEventClass), eventID: AEEventID(kAEGetURL),
+                targetDescriptor: NSAppleEventDescriptor(processIdentifier: app.processIdentifier),
+                returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+            event.setParam(NSAppleEventDescriptor(string: "codex://threads/" + thread), forKeyword: AEKeyword(keyDirectObject))
+            _ = try? event.sendEvent(options: [.noReply, .neverInteract], timeout: 1)
+        }
+    }
+}
+
+extension Desktop {
+    /// The phone cannot confirm the condition of the Mac's editor on behalf
+    /// of its user. Fail closed when the focused composer cannot be inspected.
+    package static func canRestartRemotely(_ endpoint: Endpoint, threads: [String]) -> Bool {
+        guard mainEndpoint() == endpoint, let app = application(endpoint), AXIsProcessTrusted(),
+              CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown) > 5,
+              CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown) > 5,
+              let windows = attribute(AXUIElementCreateApplication(app.processIdentifier), "AXWindows") as? [AXUIElement],
+              windows.count == 1, let (_, _, text) = editor(app, allowed: Set(threads)) else { return false }
+        return text.isEmpty
     }
 }

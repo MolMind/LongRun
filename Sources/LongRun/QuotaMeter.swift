@@ -34,24 +34,24 @@ struct AccountQuotaWindow: Identifiable {
 
 extension PanelModel {
     func poolQuota(_ pool: ResourcePool) -> QuotaSummary {
-        // Filters and drag previews must not change the pool denominator.
+        // Search and drag previews must not hide members with valid readings.
         let all = book.members(pool.id)
         let members = subscriptionMembers(in: pool.id)
-        let amount = TaskScope.pool(pool.id).remainingPercent(in: members, at: now)
         guard !members.isEmpty else {
             if all.contains(where: { $0.source == .cockpit }) { return .init(remaining: nil, tip: "请先在账号页授权") }
             if all.contains(where: { $0.source == .linkedCodex }) { return .init(remaining: nil, tip: "本机关联账号为只读") }
             return .init(remaining: nil, tip: all.isEmpty ? "暂无账号" : "API Key 无订阅额度")
         }
+        let averages = TaskScope.pool(pool.id).quotaAverages(in: members, at: now)
+        let amount = averages.remainingPercent()
         var lines = [amount == nil ? "总额度待确认" : "总额度剩余 " + QuotaSummary.percent(amount)]
-        let short = averageRemaining(in: members, minutes: 300)
-        let weekly = averageRemaining(in: members, minutes: 10080)
+        let short = averages.remainingPercent(minutes: 300)
+        let weekly = averages.remainingPercent(minutes: 10080)
         lines.append("5 小时平均剩余  " + QuotaSummary.percent(short))
         lines.append("周平均剩余  " + QuotaSummary.percent(weekly))
-        let missing = members.filter { $0.current(at: now) == nil }.count
-        if missing > 0 {
-            lines.append("\(missing) 个账号暂无有效读数")
-        } else if let date = members.flatMap({ $0.current(at: now)?.windows.compactMap(\.reset) ?? [] }).min() {
+        if averages.missing > 0 {
+            lines.append("\(averages.missing) 个账号暂无有效读数，未计入平均值")
+        } else if let date = averages.nextReset {
             lines.append("最近重置  " + clock(date))
         }
         if all.contains(where: { $0.source == .cockpit }) { lines.append("待授权快照不计入订阅额度") }

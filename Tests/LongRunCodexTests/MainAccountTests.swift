@@ -3,26 +3,7 @@ import LongRunCore
 import Testing
 @testable import LongRunCodex
 
-struct MainAccountTests {
-    @Test func matchesOwnerAndWorkspaceAcrossSavedLogins() {
-        let profile = Profile(owner: PrivateFiles.fingerprint("user"), account: PrivateFiles.fingerprint("team"), name: "A")
-        func login(_ user: String, _ workspace: String, active: Bool = false, blocked: Bool = false) -> JSON {
-            ["sessionId": user + workspace, "userId": user, "isActive": active,
-             "workspaces": [["accountId": workspace, "isDeactivated": blocked] as JSON]]
-        }
-        var response: JSON = ["sessions": [login("other", "team", active: true), login("user", "other"),
-                                           login("user", "team", blocked: true)]]
-        #expect(MainLogin.match(response, profile: profile) == nil)
-        response["supportsChatgptAccountSwitching"] = true
-        #expect(MainLogin.match(response, profile: profile) == nil)
-        response["sessions"] = [login("other", "team"), login("user", "team")]
-        #expect(MainLogin.match(response, profile: profile) == MainLogin(session: "userteam", workspace: "team"))
-        response["supportsChatgptAccountSwitching"] = false
-        #expect(MainLogin.match(response, profile: profile) == nil)
-        response["sessions"] = [login("user", "team", active: true)]
-        #expect(MainLogin.match(response, profile: profile) != nil)
-    }
-}
+struct MainAccountTests {}
 
 @MainActor private final class MainLoginFixture: CodexChannel {
     var calls: [String] = []
@@ -32,8 +13,7 @@ struct MainAccountTests {
         case "account/read":
             return ["account": ["type": "chatgpt"], "userId": "user",
                     "workspaceRouting": ["chatgptAccountId": "team"]]
-        case "accountSession/list": return ["supportsChatgptAccountSwitching": false, "sessions": []]
-        case "account/login/start": return ["type": "chatgpt"]
+        case "model/list": return ["data": [["model": "available", "isDefault": true]]]
         default: throw CodexIssue.rejected
         }
     }
@@ -45,18 +25,35 @@ extension MainAccountTests {
         defer { fixture.close() }
         let active = Profile(owner: PrivateFiles.fingerprint("user"), account: PrivateFiles.fingerprint("team"), name: "A")
         let other = Profile(owner: "other", account: "other", name: "B")
-        let chosen = try await fixture.selectMainMember([other, active], replacing: nil, open: nil, validate: { _ in })
-        #expect(chosen.id == active.id)
-        #expect(fixture.calls == ["account/read"])
-        do {
-            _ = try await fixture.selectMainMember([other], replacing: active, open: nil, validate: { _ in })
-            Issue.record("Missing login must prevent unattended rotation")
-        } catch CodexIssue.localLogin {}
-        #expect(fixture.calls == ["account/read", "accountSession/list"])
-        _ = try await fixture.startMainLogin(sessions: ["supportsChatgptAccountSwitching": false])
-        #expect(fixture.calls.last == "account/login/start")
-        #expect(!fixture.calls.contains("accountSession/add"))
-        _ = try await fixture.startMainLogin(sessions: ["supportsChatgptAccountSwitching": true])
-        #expect(Array(fixture.calls.suffix(2)) == ["accountSession/add", "account/login/start"])
+        let chosen = try await fixture.currentMainMember([other, active])
+        #expect(chosen?.id == active.id)
+        #expect(try await fixture.currentMainMember([other]) == nil)
+        #expect(fixture.calls == ["account/read", "account/read"])
+    }
+
+    @MainActor @Test func validatesDestinationModelBeforeSwitching() async throws {
+        let fixture = MainLoginFixture(stream: Stdio(configure: Process()), readOnly: true)
+        defer { fixture.close() }
+        try await fixture.checkModel(nil)
+        try await fixture.checkModel("available")
+        await #expect(throws: CodexIssue.model) { try await fixture.checkModel("unavailable") }
+        #expect(fixture.calls == Array(repeating: "model/list", count: 3))
+    }
+
+    @MainActor @Test func matchesExactOwnerAndWorkspaceForReadOnlyMonitoring() async throws {
+        let fixture = MainLoginFixture(stream: Stdio(configure: Process()), readOnly: true)
+        defer { fixture.close() }
+        let owner = PrivateFiles.fingerprint("user"), team = PrivateFiles.fingerprint("team")
+        let wrongUser = Profile(owner: "other", account: team, name: "A")
+        let wrongTeam = Profile(owner: owner, account: "other", name: "B")
+        var member = Profile(owner: owner, account: team, name: "C")
+        member.source = .linkedCodex
+        #expect(try await fixture.currentMainMember([wrongUser, wrongTeam]) == nil)
+        #expect(try await fixture.currentMainMember([wrongUser, member])?.id == member.id)
+        member.source = .cockpit
+        #expect(try await fixture.currentMainMember([member]) == nil)
+        member.source = .apiKey
+        #expect(try await fixture.currentMainMember([member]) == nil)
+        #expect(fixture.calls.allSatisfy { $0 == "account/read" })
     }
 }

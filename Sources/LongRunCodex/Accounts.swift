@@ -160,26 +160,40 @@ extension CodexConnection {
         try await checkedReading(account, requireModel: requireModel).reading
     }
 
-    fileprivate func checkedReading(_ account: Profile, requireModel: Bool) async throws -> (reading: Reading, email: String?) {
+    func checkedReading(_ account: Profile, requireModel: Bool) async throws -> (reading: Reading, email: String?) {
         guard account.source == nil, profile.id == account.id else { throw CodexIssue.ownership }
+        return try await verifiedReading(account, requireModel: requireModel)
+    }
+}
+
+extension CodexChannel {
+    func verifiedReading(_ account: Profile, requireModel: Bool) async throws -> (reading: Reading, email: String?) {
         let user = try await identity()
         guard user.owner == account.owner else { throw CodexIssue.identity }
         let reading = try await readLimits(for: user)
         guard reading.account == account.account else { throw CodexIssue.identity }
-        if requireModel {
-            let config = try await request("config/read", ["includeLayers": false])
-            let selected = (config["config"] as? JSON)?["model"] as? String
-            let response = try await request("model/list", ["includeHidden": false])
-            guard let data = response["data"] as? [JSON],
-                data.contains(where: { model in
-                    if let selected { return model["model"] as? String == selected }
-                    return model["isDefault"] as? Bool == true
-                })
-            else { throw CodexIssue.model }
-        }
+        if requireModel { try await checkConfiguredModel() }
         return (reading, user.email)
     }
 
+    func checkConfiguredModel() async throws {
+        let config = try await request("config/read", ["includeLayers": false])
+        try await checkModel((config["config"] as? JSON)?["model"] as? String)
+    }
+
+    func checkModel(_ selected: String?) async throws {
+        let response = try await request("model/list", ["includeHidden": false])
+        guard let data = response["data"] as? [JSON],
+            data.contains(where: { model in
+                if let selected { return model["model"] as? String == selected }
+                return model["isDefault"] as? Bool == true
+            })
+        else { throw CodexIssue.model }
+    }
+
+}
+
+extension CodexConnection {
     func login(existing: Profile?, name: String, open: (URL) -> Bool) async throws -> Profile {
         guard endpoint.desktop == nil, !profile.test else { throw CodexIssue.ownership }
         if try await isSignedOut() { try await signIn(open: open) }
@@ -215,16 +229,15 @@ extension CodexConnection {
 /// A single official backend owns credential refresh. An active window lends its
 /// existing connection. Otherwise a short-lived backend is leased exclusively.
 @MainActor package final class Accounts {
-    private var active: Set<UUID> = []
+    var active: Set<UUID> = []
+    package internal(set) var switchingInstance = false
     private var adding = false
     var readingLinked = false
-    private var cachedInstall: Installation?
     package init() {}
 
     func install() async throws -> Installation {
-        if let cachedInstall { return cachedInstall }
-        let result = try await Task.detached { try Installation() }.value
-        cachedInstall = result
+        let result = try await Installation.checked()
+        try await CodexCapabilities.require(.account, installation: result)
         return result
     }
 
@@ -237,11 +250,12 @@ extension CodexConnection {
         _ id: UUID, exclusive: Bool = false, apiKey: Bool = false, guardIndex: UUID? = nil,
         body: (CodexConnection) async throws -> T
     ) async throws -> T {
-        guard active.insert(id).inserted else { throw StorageError.busy }
+        guard !switchingInstance || (!exclusive && Desktop.running(id)?.isNative == false), active.insert(id).inserted else { throw StorageError.busy }
         defer { active.remove(id) }
         let profile = try ProfileHome(id: id, createIfMissing: exclusive)
         let backend: Backend?
         let endpoint: Endpoint
+        if exclusive, Desktop.running(id) != nil { throw StorageError.busy }
         if let current = try Endpoint.current(profile) {
             guard !apiKey, !exclusive, current.desktop != nil else { throw StorageError.busy }
             backend = nil
@@ -272,10 +286,23 @@ extension CodexConnection {
     }
 
     package func login(id: UUID, existing: Profile?, name: String, open: (URL) -> Bool) async throws -> Profile {
-        guard !adding else { throw StorageError.busy }
+        guard !adding, !switchingInstance else { throw StorageError.busy }
         adding = true
         defer { adding = false }
-        return try await use(id, exclusive: true) { try await $0.login(existing: existing, name: name, open: open) }
+        let association = try LoginBinding.load().first { $0.id == id }
+        if let association {
+            guard let existing, existing.owner == association.owner, existing.account == association.account else {
+                throw CodexIssue.ownership
+            }
+            if let runtime = try association.runtime() {
+                guard try Desktop.idle(runtime) else { throw CodexIssue.instanceBusy }
+            } else {
+                guard try Desktop.mainIdle() else { throw CodexIssue.instanceBusy }
+            }
+        }
+        let result = try await use(id, exclusive: true) { try await $0.login(existing: existing, name: name, open: open) }
+        try association?.detach()
+        return result
     }
 
     package enum ResetOutcome: String, Sendable {
@@ -284,8 +311,8 @@ extension CodexConnection {
 
     package func consumeReset(_ profile: Profile) async throws -> ResetOutcome {
         guard profile.source == nil, !profile.needsLogin else { throw CodexIssue.ownership }
-        return try await use(profile.id) { session in
-            let latest = try await session.check(profile)
+        func consume(_ session: CodexChannel) async throws -> ResetOutcome {
+            let latest = try await session.verifiedReading(profile, requireModel: false).reading
             guard let credits = latest.resetCredits else { throw CodexIssue.quota }
             guard credits > 0 else { return .noCredit }
             try Task.checkCancellation()
@@ -294,6 +321,8 @@ extension CodexConnection {
                                                     ["idempotencyKey": UUID().uuidString])
             return (result?["outcome"] as? String).flatMap(ResetOutcome.init) ?? .uncertain
         }
+        if let outcome = try await withProjectedLogin(profile, mutating: true, body: consume) { return outcome }
+        return try await use(profile.id) { try await consume($0) }
     }
 
     /// Check visibility without opening a desktop or loading a thread into it.
@@ -333,6 +362,9 @@ extension CodexConnection {
             return (current, linked.email)
         }
         guard profile.source == nil else { throw CodexIssue.quota }
+        if let result = try await withProjectedLogin(profile, body: { channel in
+            try await channel.verifiedReading(profile, requireModel: model)
+        }) { return result }
         return try await use(profile.id) { try await $0.checkedReading(profile, requireModel: model) }
     }
 
@@ -342,6 +374,7 @@ extension CodexConnection {
     package func removeFromCatalog(_ account: Profile) async throws -> Removal {
         if account.source == .linkedCodex || account.source == .cockpit { return .normal }
         let profile = try ProfileHome(id: account.id)
+        if let result = try await forgetProjection(account, profile: profile) { return result }
         try checkMainWindow(profile)
         do {
             try await remove(id: account.id, account: account)
@@ -350,19 +383,26 @@ extension CodexConnection {
             try Task.checkCancellation()
             try checkMainWindow(profile)
             guard !active.contains(account.id) else { throw StorageError.busy }
-            return try Self.clearLocal(profile) { key in
-                let query: [CFString: Any] = [
-                    kSecClass: kSecClassGenericPassword,
-                    kSecAttrService: "Codex Auth",
-                    kSecAttrAccount: key,
-                ]
-                let status = SecItemDelete(query as CFDictionary)
-                return status == errSecSuccess || status == errSecItemNotFound
-            }
+            return try Self.clearPrivateLogin(profile)
+        }
+    }
+
+    static func clearPrivateLogin(_ profile: ProfileHome) throws -> Removal {
+        try clearLocal(profile) { key in
+            let query: [CFString: Any] = [
+                kSecClass: kSecClassGenericPassword,
+                kSecAttrService: "Codex Auth",
+                kSecAttrAccount: key,
+            ]
+            let status = SecItemDelete(query as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
         }
     }
 
     private func checkMainWindow(_ profile: ProfileHome) throws {
+        if try Desktop.running(profile.id) != nil || LoginBinding.load().contains(where: { $0.id == profile.id }) {
+            throw CodexIssue.instanceBusy
+        }
         if let path = Desktop.mainEndpoint()?.codexHome,
            URL(fileURLWithPath: path).resolvingSymlinksInPath().path == profile.home.resolvingSymlinksInPath().path {
             throw StorageError.busy

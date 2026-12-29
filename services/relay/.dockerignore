@@ -1,6 +1,11 @@
-.env
-data
-tests
-docker-compose*.yml
-*.md
-__pycache__
+*
+!Dockerfile
+!requirements.txt
+!wheelhouse/
+!wheelhouse/*.whl
+!skins/
+!skins/*.png
+!skins/*.mp4
+!skin-admin.html
+!skins.py
+!server.py

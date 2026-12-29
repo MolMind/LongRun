@@ -5,15 +5,22 @@ import Darwin
 
 package enum CodexIssue: Error, Equatable {
     case missing, unsupported, isolated, ownership, incompatible, disconnected, rejected, timeout, login, identity,
-        quota, model, localLogin, invalidKey, keychain, mainIdentity, mainLoginUnavailable, mainWindow, mainControl, mainChanged, mainInterrupted
+        quota, model, localLogin, invalidKey, keychain, mainIdentity, mainWindow, mainControl, mainChanged, mainInterrupted
     case relay(String)
+    case accountProtocol, guardProtocol, credentialStore, credentialChanged, rollbackUncertain, instanceBusy
     package var message: String {
         switch self {
         case .missing: "未找到原版 Codex，请先安装。"
-        case .unsupported: "当前 Codex 版本尚未通过隔离验证。"
-        case .isolated: "独立环境未就绪，已保留原窗口。"
+        case .unsupported: "无法验证 Codex 应用或内置工具的签名和版本信息。"
+        case .accountProtocol: "当前 Codex 未通过账号接口检查，仍可打开原生主窗口。"
+        case .guardProtocol: "当前 Codex 的自动续跑接口不可用，可继续使用账号管理和额度监控。"
+        case .credentialStore: "无法确认当前实例的登录存储方式，未更改登录。"
+        case .credentialChanged: "登录信息已变化，请核对当前账号后重试。"
+        case .rollbackUncertain: "未能安全还原登录，请在 Codex 中核对当前账号。"
+        case .instanceBusy: "此实例或账号正在其他窗口使用，请先返回原窗口。"
+        case .isolated: "独立环境未就绪，请检查窗口和登录状态。"
         case .mainWindow: "无法唯一识别默认数据目录的 Codex 主窗口，请检查是否启动了多个主窗口。"
-        case .mainControl: "当前主窗口没有实时控制连接，LongRun 需要关闭并重开主窗口后继续。"
+        case .mainControl: "当前主窗口没有实时控制连接，可监控额度。启用自动续跑需要重开主窗口。"
         case .mainChanged: "会话状态已变化，或有待处理的审批、输入或其他任务。请刷新会话后重试。"
         case .mainInterrupted: "已中断部分或全部所选任务，未确认全部继续。请检查主窗口的登录和会话状态，避免重复发送。"
         case .ownership: "无法确认窗口归属，未操作该窗口。"
@@ -24,7 +31,6 @@ package enum CodexIssue: Error, Equatable {
         case .login: "需要重新登录专用账号。"
         case .keychain: "系统钥匙串不可用，请解锁登录钥匙串后重试。"
         case .mainIdentity: "主窗口登录与所选账号或工作区不符，未启动守护。请核对后重试。"
-        case .mainLoginUnavailable: "主窗口无法完成账号切换，请在 Codex 登录池内可用账号后重试。"
         case .localLogin: "未找到本机 ChatGPT 登录，请先在 Codex 登录或使用网页授权。"
         case .invalidKey: "请提供有效的 OpenAI API 令牌，或仅含 API Key 的 JSON。"
         case .relay(let detail): "Relay 请求失败：\(detail)"
@@ -36,26 +42,75 @@ package enum CodexIssue: Error, Equatable {
 }
 
 package struct Installation: Sendable {
-    private static let builds = ["26.1218.42203": "47485", "26.1218.51550": "48034"]
+    let revision: String
     package static let bundleID = "com.openai.codex"
     package let app: URL
     package let cli: URL
-    package init() throws {
+
+    // Full signature verification can read hundreds of megabytes. Concurrent
+    // readers can share the check in progress, but never a completed result.
+    // The main actor must remain available for live desktop RPC and relays.
+    @MainActor private static var checking: Task<Installation, Error>?
+
+    @MainActor static func checked() async throws -> Installation {
+        try Task.checkCancellation()
+        let result: Installation
+        if let checking {
+            result = try await checking.value
+        } else {
+            let task = Task.detached { try Installation() }
+            checking = task
+            defer { checking = nil }
+            result = try await task.value
+        }
+        try Task.checkCancellation()
+        guard try result.isCurrent() else { throw CodexIssue.unsupported }
+        return result
+    }
+
+    func isCurrent() throws -> Bool {
+        try Self.revision(at: app, cli: cli) == revision
+    }
+
+    static func signedApp() throws -> URL {
         let apps = ["/Applications/ChatGPT.app", "/Applications/Codex.app"]
-        guard
-            let url = apps.map({ URL(fileURLWithPath: $0) }).first(where: {
-                Bundle(url: $0)?.bundleIdentifier == Self.bundleID
-            }),
-            let bundle = Bundle(url: url)
-        else { throw CodexIssue.missing }
-        guard let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
-              let build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
-              Self.builds[version] == build
-        else { throw CodexIssue.unsupported }
-        app = url
-        cli = url.appending(path: "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
-        try Self.verify(url, identifier: Self.bundleID)
+        // Re-read metadata after an in-place updater replaces the bundle.
+        guard let url = apps.map({ URL(fileURLWithPath: $0) }).first(where: {
+            Self.metadata(at: $0)?["CFBundleIdentifier"] as? String == Self.bundleID
+        }) else { throw CodexIssue.missing }
+        try verify(url, identifier: bundleID)
+        return url
+    }
+
+    package init() throws {
+        app = try Self.signedApp()
+        cli = app.appending(path: "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
+        revision = try Self.revision(at: app, cli: cli)
         try Self.verify(cli, identifier: "codex")
+        guard try isCurrent() else { throw CodexIssue.unsupported }
+    }
+
+    static func revision(at app: URL, cli: URL) throws -> String {
+        let build = try validateBuild(at: app)
+        var entry = stat()
+        guard lstat(cli.path, &entry) == 0, entry.st_mode & S_IFMT == S_IFREG else { throw CodexIssue.unsupported }
+        return PrivateFiles.fingerprint(app.path, build, String(entry.st_dev), String(entry.st_ino), String(entry.st_size),
+                                        String(entry.st_mtimespec.tv_sec), String(entry.st_mtimespec.tv_nsec),
+                                        String(entry.st_ctimespec.tv_sec), String(entry.st_ctimespec.tv_nsec))
+    }
+
+    private static func metadata(at app: URL) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: app.appending(path: "Contents/Info.plist")) else { return nil }
+        return try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+    }
+
+    static func validateBuild(at app: URL) throws -> String {
+        guard let info = metadata(at: app), info["CFBundleIdentifier"] as? String == bundleID,
+              let version = info["CFBundleShortVersionString"] as? String,
+              let build = info["CFBundleVersion"] as? String,
+              [version, build].allSatisfy({ !$0.isEmpty && $0.count <= 80 && !$0.contains(where: { $0.isWhitespace || $0.isNewline }) })
+        else { throw CodexIssue.unsupported }
+        return PrivateFiles.fingerprint(version, build)
     }
 
     private static func verify(_ url: URL, identifier: String) throws {
@@ -105,6 +160,38 @@ package struct ProfileHome: Sendable {
         system = try directory(folder.appending(path: "User"))
         temp = try directory(folder.appending(path: "Temp"))
     }
+
+    // Keep the account's owner lock and endpoint location for compatibility
+    // with existing journals. All client data lives with the stable instance.
+    init(instance id: UUID, account: ProfileHome, create: Bool = true) throws {
+        self.id = account.id
+        test = account.test
+        folder = account.folder
+        func directory(_ url: URL) throws -> URL {
+            try PrivateFiles.directory(url, createIfMissing: create)
+        }
+        let root = folder.deletingLastPathComponent().deletingLastPathComponent()
+        let instances = try directory(root.appending(path: "Instances"))
+        let instance = try directory(instances.appending(path: id.uuidString))
+        // Keep the original pool index in place, including older rollout paths.
+        let indexes = try directory(root.appending(path: "GuardIndexes"))
+        home = try directory(indexes.appending(path: id.uuidString))
+        window = try directory(instance.appending(path: "Desktop"))
+        work = try directory(instance.appending(path: "Workspace"))
+        system = try directory(instance.appending(path: "User"))
+        temp = try directory(instance.appending(path: "Temp"))
+    }
+
+    func runtime(for endpoint: Endpoint) throws -> ProfileHome {
+        guard let path = endpoint.codexHome, path != home.path else { return self }
+        guard let id = endpoint.environmentID else { throw CodexIssue.ownership }
+        let runtime = try ProfileHome(instance: id, account: self, create: false)
+        guard runtime.home.path == path else { throw CodexIssue.ownership }
+        return runtime
+    }
+
+    var nativeFile: URL { folder.appending(path: "native.json") }
+    var instanceLock: URL { window.deletingLastPathComponent().appending(path: "instance.lock") }
 
     package var environment: [String: String] {
         [
@@ -178,6 +265,8 @@ package struct Endpoint: Codable, Sendable, Equatable {
     package var poolID: UUID?
     package var environmentID: UUID?
     package var codexHome: String?
+    // A native desktop is discoverable and activatable but has no RPC rights.
+    package var isNative: Bool { pid == 0 }
     package var socket: URL { Self.socketRoot(socketID).appending(path: "control") }
 
     package init(
@@ -227,6 +316,7 @@ package struct Endpoint: Codable, Sendable, Equatable {
     }
 
     package func validSocket() -> Bool {
+        guard pid > 1 else { return false }
         var parent = stat(), file = stat(), peerFolder = stat()
         let actual = socket.resolvingSymlinksInPath()
         let base = actual.deletingLastPathComponent().path
@@ -255,6 +345,7 @@ package struct Endpoint: Codable, Sendable, Equatable {
     let stream: Stdio?
     let workspace: GuardWorkspace?
     private var lease: FileLease?
+    private var instanceLease: FileLease?
     package let profile: ProfileHome
     package private(set) var endpoint: Endpoint
     package var running: Bool { process.isRunning }
@@ -263,6 +354,7 @@ package struct Endpoint: Codable, Sendable, Equatable {
         guard !apiKey || standby else { throw CodexIssue.ownership }
         self.profile = profile
         lease = try FileLease(profile.lock)
+        if !standby { instanceLease = try FileLease(profile.instanceLock) }
         if let previous = try PrivateFiles.read(Endpoint.self, from: profile.endpoint),
             kill(previous.pid, 0) == 0 || previous.desktop.map({ kill($0, 0) == 0 }) == true
         {
@@ -297,7 +389,8 @@ package struct Endpoint: Codable, Sendable, Equatable {
             // its host helper. Give it an independent process group before
             // the desktop client attaches to the socket.
             _ = setpgid(proc.processIdentifier, proc.processIdentifier)
-            endpoint = Endpoint(instance: UUID(), pid: proc.processIdentifier, socketID: socketID)
+            endpoint = Endpoint(instance: UUID(), pid: proc.processIdentifier, socketID: socketID,
+                                codexHome: guardIndex == nil || standby ? nil : profile.home.path)
             try PrivateFiles.store(endpoint, at: profile.endpoint)
         } catch {
             if proc.isRunning { proc.terminate() }
@@ -338,6 +431,7 @@ package struct Endpoint: Codable, Sendable, Equatable {
             try? FileManager.default.removeItem(at: profile.endpoint)
             if stream == nil { try? FileManager.default.removeItem(at: endpoint.socket.deletingLastPathComponent()) }
         }
+        instanceLease = nil
         lease = nil
     }
 }

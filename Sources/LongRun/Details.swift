@@ -261,6 +261,13 @@ struct ClientDialog: View {
                     }
                 }.font(.label(13)).padding(13)
             }
+            if let binding = model.mainGuard, binding.poolID == id, !binding.isMonitor, binding.environmentID != nil {
+                Toggle("允许已配对手机在主窗口空闲时切换同池账号", isOn: Binding(
+                    get: { binding.permitsPhoneSwitch },
+                    set: { model.setPhoneSwitch($0, for: binding) }
+                )).toggleStyle(.switch).controlSize(.small).font(.label(12))
+                    .disabled(model.busy != nil || model.remoteOperations.contains(id)).padding(.top, 9)
+            }
             if pool.mode == .api, let api = model.services[id], let address = api.address {
                 Card {
                     VStack(alignment: .leading, spacing: 7) {
@@ -513,9 +520,9 @@ extension ClientDialog {
 
     @ViewBuilder var scope: some View {
         let pools = model.guardPools
-        title(model.selectedMainCodex && model.changingMain != nil ? "切换主窗口账号" : "添加守护 Harness 客户端")
+        title(model.selectedMainCodex && model.mainCandidate != nil ? "切换主窗口账号" : "添加守护 Harness 客户端")
         if model.selectedMainCodex {
-            if !model.mainTurns.isEmpty {
+            if model.shouldChooseTurns {
                     FittingList(cap: 104) {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(model.mainTurns) { row in
@@ -525,8 +532,12 @@ extension ClientDialog {
                             }
                         }
                     }
-                    Text("换号影响整个主窗口，请勾选全部运行中会话，或等待其他任务结束后刷新。LongRun 会关闭并重开主窗口，准备池内账号后在原会话发送继续指令。")
+                    Text("切换账号会停止所选回合并重开主窗口。请勾选全部运行中的会话，切换后只重新打开会话。")
                         .font(.label(12)).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
+            }
+            if let hint = model.mainTurnHint {
+                Text(hint).font(.label(12)).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 8)
             }
         } else if let choice = model.codexChoice(model.selectedCodexID),
             let account = model.book.accounts.first(where: { $0.id == choice.accountID }) {
@@ -539,7 +550,9 @@ extension ClientDialog {
         } else if let task = model.pendingGuard {
             Text(task.title).font(.heading(15)).lineLimit(1).padding(.bottom, 12)
         }
-        if pools.isEmpty {
+        if model.selectingUnguardedTurns {
+            confirm("停止回合并换号", disabled: model.selectedTurns.count != model.mainTurns.count) { model.launch() }
+        } else if pools.isEmpty {
             let linkedOnly = model.book.pools.contains { pool in
                 pool.mode == .codex && !model.guardedPool(pool.id) && model.guardMembers(in: pool.id).isEmpty
                     && model.book.members(pool.id).contains(where: { $0.source == .linkedCodex })
@@ -570,8 +583,8 @@ extension ClientDialog {
                     }
                 }
             }
-            let handoff = model.selectedMainCodex && !model.mainTurns.isEmpty
-            confirm(handoff ? "中断、换号并继续" : model.selectedMainCodex && model.changingMain != nil ? "切换账号" : "开始守护 Codex",
+            let handoff = model.shouldChooseTurns
+            confirm(handoff ? "停止回合并换号" : model.selectedMainCodex && model.changingMain != nil ? "切换账号" : "开始守护 Codex",
                     disabled: (handoff && model.selectedTurns.count != model.mainTurns.count) || !pools.contains(where: { $0.id == model.selectedPoolID })) { model.launch() }
         }
     }
@@ -594,21 +607,5 @@ extension PanelModel {
             if left != right { return left > right }
             return a.name == b.name ? a.id < b.id : a.name.localizedStandardCompare(b.name) == .orderedAscending
         }
-    }
-
-    // Equal weight per member. A missing or stale window cannot count as zero or full.
-    func averageRemaining(_ pool: ResourcePool, minutes: Int) -> Double? {
-        averageRemaining(in: subscriptionMembers(in: pool.id), minutes: minutes)
-    }
-
-    func averageRemaining(in members: [Profile], minutes: Int) -> Double? {
-        guard !members.isEmpty else { return nil }
-        var total = 0.0
-        for member in members {
-            guard let value = member.current(at: now)?.windows.filter({ $0.minutes == minutes })
-                .map(\.remaining).min() else { return nil }
-            total += value
-        }
-        return total / Double(members.count)
     }
 }

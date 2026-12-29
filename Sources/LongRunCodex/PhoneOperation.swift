@@ -58,7 +58,7 @@ package struct PhoneOperation: Decodable {
 
     package func decision(for prompt: RemotePrompt) throws -> RemoteDecision {
         guard clientUserMessageId == nil, normalizedAnswer.message == nil,
-              prompt.turnID == turnId, prompt.target.thread == sessionId else { throw PhoneOperationError.rejected }
+              prompt.turnID == turnId, prompt.target.id == sessionId else { throw PhoneOperationError.rejected }
         if action == .answer {
             guard prompt.kind == .question, let values = normalizedAnswer.answers,
                 values.count == prompt.questions.count else { throw PhoneOperationError.rejected }
@@ -119,8 +119,14 @@ package struct PhoneOperation: Decodable {
     }
 
     package func event(session: JSON, base: Int) throws -> (message: JSON, evidence: JSON) {
+        guard let state = session["state"] as? String else { throw PhoneOperationError.unknown }
+        switch action {
+        case .pause: guard state == "paused" else { throw PhoneOperationError.unknown }
+        case .resume, .followUp: guard state == "running" else { throw PhoneOperationError.unknown }
+        default: guard !["unknown", "failed"].contains(state) else { throw PhoneOperationError.unknown }
+        }
         guard let revision = session["sourceRevision"] as? Int, session["sessionId"] as? String == sessionId,
-              base > 0, base < Int.max else { throw PhoneOperationError.unknown }
+              revision > clientSnapshotVersion, base > 0, base < Int.max else { throw PhoneOperationError.unknown }
         let eventID = UUID().uuidString
         var message = correlation
         message["deviceId"] = targetDeviceId
@@ -174,7 +180,7 @@ package struct PhoneOffer {
     }
 
     package static func promptRevision(_ prompt: RemotePrompt) -> Int {
-        let digest = Data(SHA256.hash(data: Data(prompt.revision.utf8)))
+        let digest = Data(SHA256.hash(data: Data((prompt.sessionID + "/" + prompt.id.uuidString + "/" + prompt.revision).utf8)))
         let raw = digest.prefix(8).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
         return Int(raw & 0x3fff_ffff_ffff_ffff) + 1
     }
@@ -186,7 +192,7 @@ package struct PhoneOffer {
     }
 
     package var payload: JSON? {
-        guard Self.validID(turn) else { return nil }
+        guard Self.validID(id), Self.validID(turn) else { return nil }
         var text: String
         var actions = [kind.rawValue]
         var questions: [JSON] = []

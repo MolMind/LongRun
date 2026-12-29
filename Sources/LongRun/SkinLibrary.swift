@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import CryptoKit
 import ImageIO
@@ -6,9 +7,14 @@ struct SkinItem: Codable, Identifiable, Sendable {
     struct Asset: Codable, Sendable {
         let sha256: String
         let size: Int
+        let duration: Double?
+        private func verify(_ data: Data) throws {
+            guard data.count == size, SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == sha256
+            else { throw URLError(.cannotDecodeContentData) }
+        }
         func check(_ data: Data) throws {
-            guard data.count == size, SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == sha256,
-                data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]), data.count > 26, data[24] == 8,
+            try verify(data)
+            guard data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]), data.count > 26, data[24] == 8,
                 [2, 6].contains(data[25]),
                 let src = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(src) == 1,
                 let properties = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
@@ -19,12 +25,36 @@ struct SkinItem: Codable, Identifiable, Sendable {
                     != nil
             else { throw URLError(.cannotDecodeContentData) }
         }
+        func stage(_ data: Data, at url: URL) async throws {
+            guard let duration else {
+                try check(data)
+                return try data.write(to: url)
+            }
+            try verify(data)
+            guard data.count >= 16, data[4..<8].elementsEqual("ftyp".utf8) else {
+                throw URLError(.cannotDecodeContentData)
+            }
+            try data.write(to: url)
+            let movie = AVURLAsset(url: url, options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue])
+            let tracks = try await movie.load(.tracks)
+            guard tracks.count == 1, let track = tracks.first, track.mediaType == .video,
+                try await movie.load(.isPlayable),
+                abs(try await movie.load(.duration).seconds - duration) < 0.05,
+                let format = try await track.load(.formatDescriptions).first, format.mediaSubType == .h264
+            else { throw URLError(.cannotDecodeContentData) }
+            let size = try await track.load(.naturalSize)
+            guard (1...4096).contains(size.width), (1...4096).contains(size.height), size.width * size.height <= 8388608
+            else { throw URLError(.cannotDecodeContentData) }
+            _ = try await AVAssetImageGenerator(asset: movie).image(at: .zero)
+        }
     }
     let id, name, edition: String
     let template: SkinTheme
     let version: Int
     let files: [String: Asset]
     var size: Int { files.values.reduce(0) { $0 + $1.size } }
+    var duration: Double { files["Video"]?.duration ?? (template == .iMiss ? 6.4 : 4.15) }
+    static func filename(_ slot: String) -> String { slot + (slot == "Video" ? ".mp4" : ".png") }
 
     static let publicKey = Data(base64Encoded: "F9KLiHOLKEt0Wr80tpA06p7/hdPyxb5pPR1eI+Ix3xk=")!
 
@@ -49,8 +79,10 @@ struct SkinItem: Codable, Identifiable, Sendable {
                 ["cover", row.template.rawValue] + row.template.extraArt + (row.template == .crows ? ["Plumage"] : [])
             guard row.id.wholeMatch(of: /[A-Za-z][A-Za-z0-9_-]{0,47}/) != nil, ids.insert(row.id.lowercased()).inserted,
                 row.version > 0, Set(slots) == Set(row.files.keys),
-                row.files.values.allSatisfy({
-                    $0.sha256.wholeMatch(of: /[a-f0-9]{64}/) != nil && (1...12582912).contains($0.size)
+                row.files.allSatisfy({ slot, file in
+                    file.sha256.wholeMatch(of: /[a-f0-9]{64}/) != nil
+                        && (1...(slot == "cover" ? 2097152 : 12582912)).contains(file.size)
+                        && (slot == "Video" ? (1...12).contains(file.duration ?? 0) : file.duration == nil)
                 })
             else { throw URLError(.badServerResponse) }
         }
@@ -96,12 +128,66 @@ private final class SkinProgress: NSObject, URLSessionDownloadDelegate {
         }
         return current + installed.values.filter { !listed.contains($0.id) }.sorted { $0.id < $1.id }
     }
+    var endpointHost: String { endpoint.host ?? "皮肤服务器" }
+    enum Event: String { case launch, install, update, preview, apply, play, remove }
+    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+    }
+    private static let reporting = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
+    private let consentStore: UserDefaults?
+    private let consentKey: String
+    private var uploads = [UUID: URLSessionDataTask]()
+    @Published private(set) var sharesUsage: Bool
+    func setSharing(_ enabled: Bool) {
+        sharesUsage = enabled
+        consentStore?.set(enabled, forKey: consentKey)
+        if !enabled {
+            for task in uploads.values { task.cancel() }
+            uploads.removeAll()
+        }
+    }
+    func record(_ event: Event, item: SkinItem? = nil) {
+        guard sharesUsage, consentStore != nil,
+            endpoint.scheme == "https" || (endpoint.scheme == "http" && endpoint.host == "127.0.0.1"), uploads.count < 8
+        else { return }
+        struct Report: Encodable {
+            let event, app: String
+            let skin: String?
+            let version: Int?
+        }
+        let payload = Report(
+            event: event.rawValue,
+            app: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev",
+            skin: item?.id, version: item?.version)
+        var request = URLRequest(url: endpoint.appending(path: "events"), timeoutInterval: 5)
+        request.httpMethod = "POST"
+        request.httpShouldHandleCookies = false
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("LongRun", forHTTPHeaderField: "User-Agent")
+        request.httpBody = try? JSONEncoder().encode(payload)
+        let id = UUID()
+        let task = Self.reporting.dataTask(with: request) { [weak self] _, _, _ in
+            Task { @MainActor in self?.uploads[id] = nil }
+        }
+        uploads[id] = task
+        task.resume()
+    }
+
     init(demo: Bool) {
         let env = ProcessInfo.processInfo.environment
         fixtures = demo ? env["LONGRUN_SKIN_FIXTURES"].map { URL(fileURLWithPath: $0) } : nil
 
         let production = URL(string: "https://relay.example.invalid/LongRun/v1/skins")!
         endpoint = env["LONGRUN_SKIN_URL"].flatMap(URL.init(string:)) ?? production
+        let consentKey = "metrics.optIn.v1." + endpoint.absoluteString
+        self.consentKey = consentKey
+        consentStore = demo ? nil : .standard
+        sharesUsage = !demo && (consentStore?.object(forKey: consentKey) as? Bool ?? true)
         // A local demo uses a temporary key and a separate, disposable library.
         let localDemo = demo && endpoint.host == "127.0.0.1" && fixtures == nil
         if localDemo, let path = env["LONGRUN_DEMO_SKIN_DIR"], let key = env["LONGRUN_DEMO_SKIN_PUBLIC_KEY"],
@@ -114,8 +200,10 @@ private final class SkinProgress: NSObject, URLSessionDownloadDelegate {
             keyData = SkinItem.publicKey
         }
         if let fixtures {
+            // Only the offline demo fixtures use this key. Network catalogs keep their own trust root.
+            let fixtureKey = Data(base64Encoded: "U2RfpAVJKBHBJcW4IsAUKjz+KbYNS/9liDYLaRehL28=")!
             catalog =
-                (try? SkinItem.catalog(Data(contentsOf: fixtures.appending(path: "fixtures.json")), keyData: keyData))
+                (try? SkinItem.catalog(Data(contentsOf: fixtures.appending(path: "fixtures.json")), keyData: fixtureKey))
                 ?? []
             for item in catalog { installed[item.id] = item }
             return
@@ -141,10 +229,11 @@ private final class SkinProgress: NSObject, URLSessionDownloadDelegate {
     private func location(_ item: SkinItem, _ slot: String) -> URL {
         if let fixtures {
             let covers = ["Dragon": "Starfall", "Whale": "Smash", "Eclipse": "Nightfall", "Eyes": "Awakening"]
+            if slot == "Video" { return fixtures.appending(path: item.id + ".mp4") }
             let stem = slot == "cover" ? covers[item.id] ?? item.id + "Cover" : slot
             return fixtures.appending(path: stem + ".png")
         }
-        return root.appending(path: "\(item.id)/\(item.version)/\(slot).png")
+        return root.appending(path: "\(item.id)/\(item.version)/" + SkinItem.filename(slot))
     }
     func files(_ id: String) -> [String: URL] {
         guard let item = installed[id] else { return [:] }
@@ -179,9 +268,19 @@ private final class SkinProgress: NSObject, URLSessionDownloadDelegate {
             }
         } catch { if !Task.isCancelled { notice = "无法更新皮肤列表，已安装的皮肤仍可使用。" } }
     }
+    // A local cover can be shown on the very first layout, before SwiftUI starts its task.
+    private let posters = NSCache<NSString, NSImage>()
+    func installedCover(_ item: SkinItem) -> NSImage? {
+        guard installed[item.id]?.version == item.version, let asset = item.files["cover"] else { return nil }
+        let key = asset.sha256 as NSString
+        if let poster = posters.object(forKey: key) { return poster }
+        guard let poster = NSImage(contentsOf: location(item, "cover")) else { return nil }
+        posters.setObject(poster, forKey: key)
+        return poster
+    }
     func cover(_ item: SkinItem) async -> NSImage? {
         guard let asset = item.files["cover"] else { return nil }
-        if installed[item.id]?.version == item.version { return NSImage(contentsOf: location(item, "cover")) }
+        if installed[item.id]?.version == item.version { return installedCover(item) }
         let cache = root.appending(path: "_covers")
         let url = cache.appending(path: asset.sha256 + ".png")
         if let data = try? Data(contentsOf: url), (try? asset.check(data)) != nil { return NSImage(data: data) }
@@ -222,7 +321,7 @@ private final class SkinProgress: NSObject, URLSessionDownloadDelegate {
                     }
                     try Task.checkCancellation()
                     try await Task.detached {
-                        try asset.check(bytes); try bytes.write(to: stage.appending(path: slot + ".png"))
+                        try await asset.stage(bytes, at: stage.appending(path: SkinItem.filename(slot)))
                     }.value
                     received += bytes.count
                     progress[id] = Double(received) / Double(item.size)
@@ -237,6 +336,7 @@ private final class SkinProgress: NSObject, URLSessionDownloadDelegate {
                     try? fm.removeItem(at: dest); throw error
                 }
                 installed[id] = item
+                record(previous == nil ? .install : .update, item: item)
                 if let previous { try? fm.removeItem(at: folder.appending(path: String(previous.version))) }
             } catch { if !Task.isCancelled { notice = "安装失败，请检查网络或磁盘空间后重试。" } }
         }
@@ -244,6 +344,7 @@ private final class SkinProgress: NSObject, URLSessionDownloadDelegate {
     func remove(_ id: String) throws {
         guard fixtures == nil, jobs[id] == nil, installed[id] != nil else { return }
         try FileManager.default.removeItem(at: root.appending(path: id))
+        record(.remove, item: installed[id])
         installed[id] = nil
     }
 }

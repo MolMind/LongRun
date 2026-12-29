@@ -4,12 +4,48 @@ import LongRunCore
 @testable import LongRunCodex
 
 @MainActor struct ProtocolTests {
+    @Test func checksUpdatedBuildWithoutRestartingLongRun() throws {
+        let app = URL.temporaryDirectory.appending(path: UUID().uuidString + ".app")
+        defer { try? FileManager.default.removeItem(at: app) }
+        let file = app.appending(path: "Contents/Info.plist")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        func update(_ version: String, _ build: String) throws {
+            let info = ["CFBundleIdentifier": Installation.bundleID, "CFBundleShortVersionString": version,
+                        "CFBundleVersion": build]
+            try PropertyListEncoder().encode(info).write(to: file, options: .atomic)
+        }
+        try update("26.1218.51550", "48034")
+        let before = try Installation.validateBuild(at: app)
+        try update("26.1218.102019", "49173")
+        let updated = try Installation.validateBuild(at: app)
+        #expect(before != updated)
+
+        // An in-place update can also replace only the embedded executable.
+        // Keep version, length, and modification time unchanged on purpose.
+        let cli = app.appending(path: "Contents/codex")
+        let mtime = Date(timeIntervalSince1970: 1700000000)
+        func replaceCLI(_ content: String) throws -> String {
+            try Data(content.utf8).write(to: cli, options: .atomic)
+            try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: cli.path)
+            return try Installation.revision(at: app, cli: cli)
+        }
+        let initial = try replaceCLI("initial")
+        let replacement = try replaceCLI("updated")
+        #expect(initial != replacement)
+        #expect(try Installation.revision(at: app, cli: cli) == replacement)
+
+        try update("26.1218.102019", "49174")
+        #expect(try Installation.validateBuild(at: app) != updated)
+        try update("26.1218.102019", "")
+        #expect(throws: CodexIssue.unsupported) { _ = try Installation.validateBuild(at: app) }
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["LONGRUN_TEST_CODEX"] == "1"))
     func officialEmptyServer() async throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let profile = try ProfileHome(id: UUID(), testingIn: root)
-        let install = try Installation()
+        let install = try await Installation.checked()
         let backend = try Backend(profile, installation: install)
         do {
             try await backend.ready()
@@ -21,16 +57,17 @@ import LongRunCore
             defer { link.close() }
             let empty = try await link.isSignedOut()
             #expect(empty)
-            let sessions = try await link.request("accountSession/list", ["refreshWorkspaceMetadata": false])
-            #expect((sessions["sessions"] as? [JSON])?.isEmpty == true)
-            // Exercise the actual selection path, cancelling before opening a browser.
             let member = Profile(owner: "test", account: "test", name: "Test")
+            #expect(try await link.currentMainMember([member]) == nil)
+            // Exercise the official authorization dispatcher only in this
+            // temporary signed-out home, cancelling before opening a browser.
+            let response = try await link.request("account/login/start", ["type": "chatgpt"])
             var offered = false
             do {
-                _ = try await link.selectMainMember([member], replacing: nil, open: { url in
+                try await link.completeLogin(response) { url in
                     offered = url.scheme == "https"
                     return false
-                }, validate: { _ in })
+                }
                 Issue.record("An empty profile cannot be selected without sign-in")
             } catch CodexIssue.login {}
             #expect(offered)
@@ -62,7 +99,7 @@ extension ProtocolTests {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let profiles = try [UUID(), UUID()].map { try ProfileHome(id: $0, testingIn: root) }
-        let install = try Installation()
+        let install = try await Installation.checked()
         for i in 0..<rounds {
             let profile = profiles[i % 2]
             let backend = try Backend(profile, installation: install, standby: true)
@@ -121,7 +158,7 @@ extension ProtocolTests {
         let example = try PrivateFiles.directory(skills.appending(path: "local-fixture"))
         let skill = "---\nname: local-fixture\ndescription: Verify isolated discovery.\n---\nLocal fixture."
         try PrivateFiles.write(Data(skill.utf8), to: example.appending(path: "SKILL.md"))
-        let backend = try Backend(profile, installation: Installation(), standby: true)
+        let backend = try await Backend(profile, installation: Installation.checked(), standby: true)
         do {
             try await backend.ready()
             let link = try CodexConnection(standby: backend)

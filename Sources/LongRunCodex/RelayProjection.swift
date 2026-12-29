@@ -97,7 +97,7 @@ import LongRunCore
         if profile.source != .apiKey, plan != "Free", let until = profile.subscription.until { item["subscriptionUntil"] = formatter.string(from: until) }
         if let id = profile.poolID, poolIDs.contains(id) { item["poolId"] = id.uuidString }
         guard profile.source != .apiKey else { return item }
-        if let quota = current?.limiting?.remaining { item["quota"] = Int(quota.rounded()) }
+        if let quota = current?.confirmedRemaining { item["quota"] = Int(quota.rounded()) }
         if let checked = reading?.checked ?? cached?.at { item["quotaCheckedAt"] = formatter.string(from: checked) }
         let windows = reading?.windows ?? []
         let short = windows.filter { $0.minutes == 300 }.min { $0.remaining < $1.remaining }
@@ -119,11 +119,15 @@ import LongRunCore
     /// Only the local guard journal can authorize including a session.
     package func snapshot(
         hostID: String, book: Book, watch: WatchState, titles: [String: String], now: Date = Date(),
-        sessionDetails: [String: [String: Any]] = [:], forceAdvance: Bool = false
+        sessionDetails: [String: [String: Any]] = [:], main: PhoneCatalog.Main? = nil, forceAdvance: Bool = false
     ) -> [String: Any] {
         let next = max(snapshotVersion + 2, Int(now.timeIntervalSince1970 * 1_000))
-        let identity = book.pools.map { [$0.id.uuidString, $0.name, $0.environmentID.uuidString, $0.mode.rawValue] }.flatMap { $0 }
+        var identity = book.pools.map { [$0.id.uuidString, $0.name, $0.environmentID.uuidString, $0.mode.rawValue] }.flatMap { $0 }
             + book.accounts.map { [$0.id.uuidString, $0.owner, $0.account, $0.poolID?.uuidString ?? "", $0.source?.rawValue ?? ""] }.flatMap { $0 }
+        if let main {
+            identity += [main.binding.authorization.uuidString, main.endpoint.uuidString, main.accountID.uuidString]
+            identity += main.candidates.map(\.uuidString).sorted()
+        }
         if catalogVersion == 0 || identity != catalogIdentity {
             catalogVersion = next
             catalogIdentity = identity
@@ -146,7 +150,7 @@ import LongRunCore
                     "sessionId": id, "title": label(titles[id] ?? "", fallback: "守护会话"),
                     "state": state(for: record.status), "controls": [],
                 ]
-                if let detail = sessionDetails[id], let bytes = try? PhoneLink.json(detail), bytes.count <= promptBudget {
+                if !binding.isMonitor, let detail = sessionDetails[id], let bytes = try? PhoneLink.json(detail), bytes.count <= promptBudget {
                     promptBudget -= bytes.count
                     for key in ["state", "controls", "pendingDecision", "result"] where detail[key] != nil {
                         session[key] = detail[key]
@@ -171,10 +175,16 @@ import LongRunCore
         sessionCache = sessionsByID
         let pools = book.pools.prefix(128)
         let poolIDs = Set(pools.map(\.id))
-        let accounts = book.accounts.prefix(256).map { phoneAccount($0, now: now, poolIDs: poolIDs) }
+        let complete = book.accounts.count <= 256 && book.pools.count <= 128
+        let accounts = book.accounts.prefix(256).map { profile in
+            var item = phoneAccount(profile, now: now, poolIDs: poolIDs)
+            if complete, profile.id == main?.accountID { item["isMainAccount"] = true }
+            if complete, main?.candidates.contains(profile.id) == true { item["canSwitchMain"] = true }
+            return item
+        }
         var result: [String: Any] = [
             "deviceId": hostID, "instances": instances, "accounts": accounts,
-            "catalogVersion": catalogVersion, "catalogComplete": book.accounts.count <= 256 && book.pools.count <= 128,
+            "catalogVersion": catalogVersion, "catalogComplete": complete,
             "pools": pools.map { ["poolId": $0.id.uuidString, "name": label($0.name, fallback: "资源池")] },
         ]
         if forceAdvance || content?.isEqual(to: result) != true {

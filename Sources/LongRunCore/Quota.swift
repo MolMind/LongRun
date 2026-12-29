@@ -58,6 +58,12 @@ package struct Reading: Codable, Equatable, Sendable {
         }
     }
 
+    /// An exhausted account still has a known balance, even when access is blocked.
+    package var confirmedRemaining: Double? {
+        guard let value = limiting?.remaining, value == 0 || allowed == true else { return nil }
+        return value
+    }
+
     package var lowForGuard: Bool { (limiting?.remaining ?? 100) <= 2 }
 
     package var nextCheck: Date? {
@@ -230,6 +236,35 @@ package struct QuotaRefreshSchedule {
     }
 }
 
+/// Display only. Assess eligibility and exhaustion against the full scope.
+package struct QuotaAverages {
+    private let readings: [Reading]
+    package let missing: Int
+
+    fileprivate init(_ members: [Profile], at now: Date) {
+        readings = members.compactMap { member in
+            guard let reading = member.current(at: now), reading.confirmedRemaining != nil else { return nil }
+            return reading
+        }
+        missing = members.count - readings.count
+    }
+
+    /// Each account contributes its tightest limit, or its tightest window
+    /// of the requested duration. A missing window only affects that average.
+    package func remainingPercent(minutes: Int? = nil) -> Double? {
+        let values = readings.compactMap { reading -> Double? in
+            guard let minutes else { return reading.confirmedRemaining }
+            return reading.windows.lazy.filter { $0.minutes == minutes }.map(\.remaining).min()
+        }
+        guard !values.isEmpty else { return nil }
+        return values.reduce(0, +) / Double(values.count)
+    }
+
+    package var nextReset: Date? {
+        readings.lazy.flatMap(\.windows).compactMap(\.reset).min()
+    }
+}
+
 package enum TaskScope: Codable, Sendable, Equatable {
     case single(UUID)
     case pool(UUID)
@@ -242,19 +277,13 @@ package enum TaskScope: Codable, Sendable, Equatable {
     }
 
     package enum Availability { case available, exhausted, unknown }
-    /// Each account is limited by its own tightest window. Taking the minimum
-    /// after averaging windows would hide accounts blocked by different limits.
+
+    package func quotaAverages(in profiles: [Profile], at now: Date) -> QuotaAverages {
+        QuotaAverages(candidates(profiles), at: now)
+    }
+
     package func remainingPercent(in profiles: [Profile], at now: Date) -> Double? {
-        let members = candidates(profiles)
-        guard !members.isEmpty else { return nil }
-        var total = 0.0
-        for profile in members {
-            guard let reading = profile.current(at: now), let value = reading.limiting?.remaining,
-                value == 0 || reading.allowed == true
-            else { return nil }
-            total += value
-        }
-        return total / Double(members.count)
+        quotaAverages(in: profiles, at: now).remainingPercent()
     }
 
     package func availability(in profiles: [Profile], at now: Date) -> Availability {

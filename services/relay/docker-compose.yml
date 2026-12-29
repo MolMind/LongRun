@@ -3,6 +3,8 @@ services:
     build: .
     restart: unless-stopped
     env_file: .env
+    environment:
+      LONGRUN_RELAY_ALLOW_INSECURE: "1"  # Internal listener behind Caddy only
     volumes:
       - relay-data:/data
     expose:

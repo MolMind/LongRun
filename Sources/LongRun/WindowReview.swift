@@ -17,6 +17,8 @@ extension PanelReview {
             "extraPools", "boardStale", "compactOverview", "compactWelcome", "otherStatus", "noMatches", "boardNoPools",
             "crows", "compactCrows",
             "meadow", "compactMeadow", "daisy", "compactDaisy",
+            "iMiss", "compactIMiss",
+            "kon", "compactKon", "makima", "compactMakima",
             "skins", "compactSkins", "dragonDetail", "compactDragonDetail", "smash", "compactSmash", "eclipse", "compactEclipse", "eyes", "compactEyes", "limitless", "compactLimitless",
             "statistics", "compactStatistics", "emptyStatistics", "taskSearch", "hoverTip", "dragPool", "dragAccount",
             "ringTip", "compactRings", "ringLimits", "compactScenarios", "compactActions",
@@ -108,6 +110,9 @@ extension PanelReview {
         case "crows", "compactCrows": panel.select(.skins); panel.skins.open(.crows); panel.skins.apply()
         case "meadow", "compactMeadow": panel.select(.skins); panel.skins.open(.meadow); panel.skins.apply()
         case "daisy", "compactDaisy": panel.select(.skins); panel.skins.open(.daisy); panel.skins.apply()
+        case "iMiss", "compactIMiss": panel.select(.skins); panel.skins.open(.iMiss); panel.skins.apply()
+        case "kon", "compactKon": panel.select(.skins); panel.skins.openID("Kon"); panel.skins.apply()
+        case "makima", "compactMakima": panel.select(.skins); panel.skins.openID("Makima"); panel.skins.apply()
         case "limitless", "compactLimitless": panel.select(.skins); panel.skins.open(.limitless); panel.skins.apply()
         case "eyes", "compactEyes": panel.select(.skins); panel.skins.open(.eyes); panel.skins.apply()
         case "eclipse", "compactEclipse": panel.select(.skins); panel.skins.open(.eclipse); panel.skins.apply()

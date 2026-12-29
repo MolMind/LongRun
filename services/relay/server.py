@@ -600,6 +600,9 @@ class Relay:
                 reason = {200: "OK", 201: "Created", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found"}.get(status, "Bad Request")
                 writer.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
                 await writer.drain()
+            except (ConnectionError, asyncio.IncompleteReadError):
+                # Clients can cancel downloads and in-flight usage reports.
+                return
             except Exception:
                 body = json.dumps({"ok": False, "error": "bad_request"}).encode()
                 writer.write(f"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)

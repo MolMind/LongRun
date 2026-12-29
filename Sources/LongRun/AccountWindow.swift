@@ -43,7 +43,10 @@ extension PanelModel {
     func rotateGuard(_ pool: ResourcePool, source: Profile, endpoint: Endpoint?, threads: [LiveThread], manualRecovery: Bool = false) async -> Bool {
         let id = pool.id
         let epoch = connectionEpoch
-        guard !demo, let binding = journal.state.guards[id], binding.accountID == source.id,
+        let mainEndpoint = endpoint == nil ? Desktop.mainEndpoint() : nil
+        var transferring = false
+        guard !demo, let binding = journal.state.guards[id], !binding.isMonitor, binding.accountID == source.id,
+              endpoint != nil || mainEndpoint != nil,
               (binding.environment == .daily) == (endpoint == nil),
               let reading = source.current(at: Date()), reading.lowForGuard,
               rotationChecks[id] != .distantFuture, manualRecovery || reading.checked > (rotationChecks[id] ?? .distantPast) else { return false }
@@ -70,7 +73,8 @@ extension PanelModel {
                   Set(migration) == Set(currentTargets),
                   online, connectionEpoch == epoch, manualRecovery || busy == nil, !Task.isCancelled,
                   journal.state.guards[id] == binding, book.pool(id) == pool, !activeAPIs.contains(id),
-                  endpoint == nil ? Desktop.mainEndpoint() != nil : Desktop.running(source.id) == endpoint,
+                  !remoteOperations.contains(id),
+                  transferring || (endpoint == nil ? Desktop.mainEndpoint() == mainEndpoint : Desktop.running(source.id) == endpoint),
                   let current = guardMembers(in: id).first(where: { $0.id == source.id && $0.owner == source.owner })
             else { return false }
             return journal.state.canRotate(pool: pool, account: current, host: binding.host, observed: events, at: Date(), manualRecovery: manualRecovery)
@@ -109,47 +113,36 @@ extension PanelModel {
             }
             try validate()
             guard Desktop.running(next.id) == nil else { throw CodexIssue.ownership }
-            try await Desktop.synchronizeTools(from: source.id, to: next.id)
-            try validate()
-            note("正在停止当前回合并切换至 " + next.displayName)
-            func markAttempt() {
-                interrupting = true
-                rotationChecks[id] = .distantFuture
-            }
-            try await accounts.stopForRotation(events, source: source, endpoint: endpoint,
-                                               beforeInterrupt: markAttempt, validate: validate)
-            try validate()
-            markAttempt()
-            let draft = Desktop.captureDraft(endpoint: endpoint ?? Desktop.mainEndpoint(), threads: targets.map(\.thread))
-            retainDraft(draft)
-            let renderer: Endpoint?
-            let host: String
-            if endpoint == nil {
-                guard Desktop.running(next.id) == nil else { throw CodexIssue.ownership }
-                try await Desktop.restartMain(accountID: next.id)
+            var draft: MainDraft?
+            func stopSource() async throws {
                 try validate()
-                renderer = Desktop.mainEndpoint()
-                if pending.isEmpty { try await accounts.verifyMainAccount(next) }
-                else { try await accounts.resumeMain(pending, to: next, validate: validate) }
-                host = PrivateFiles.fingerprint("local", next.owner)
-            } else {
-                guard let destination = try await guardEndpoint(for: next, in: id, epoch: epoch, allowExisting: false),
-                      destination.poolID == id, destination.environmentID == pool.environmentID else { throw CodexIssue.ownership }
-                try validate()
-                renderer = destination
-                if !pending.isEmpty {
-                    try await accounts.continueGuard(pending, profile: next, endpoint: destination, validate: validate)
+                _ = try journal.state.checkRotationClaims(pending, binding: binding)
+                note("正在停止当前回合并切换至 " + next.displayName)
+                draft = Desktop.captureDraft(endpoint: endpoint ?? mainEndpoint, threads: targets.map(\.thread))
+                retainDraft(draft)
+                func markAttempt() {
+                    interrupting = true
+                    rotationChecks[id] = .distantFuture
                 }
-                host = destination.instance.uuidString
+                try await accounts.stopForRotation(events, source: source, endpoint: endpoint,
+                                                   beforeInterrupt: markAttempt, validate: validate)
+                try validate()
+                markAttempt()
+                transferring = true
             }
-            try validate()
-            try applyHandoff(pool: id, from: migration, to: next, host: host)
-            if endpoint != nil { window = next.id; windowPoolID = id }
-            rotationChecks[id] = nil
-            rotationNotes[id] = nil
-            pendingWake = true
-            flash("已切换至 " + next.displayName + (pending.isEmpty ? "" : "，原任务已继续"), for: 10)
-            await returnToDraft(draft, destination: renderer, account: endpoint == nil ? nil : next.id)
+            let destination: Endpoint
+            if let endpoint {
+                destination = try await accounts.openInstance(next, poolID: id, environment: pool.environmentID,
+                    background: true, managed: true, replacing: (source.id, endpoint), expectedSource: source,
+                    beforeClose: stopSource, validate: validate)
+            } else {
+                try await accounts.switchMain(to: next, controlled: true, expected: mainEndpoint,
+                    expectedSource: source, beforeClose: stopSource, validate: validate)
+                guard let current = Desktop.mainEndpoint() else { throw CodexIssue.mainControl }
+                destination = current
+            }
+            try await finishRotation(binding, pool: pool, epoch: epoch, to: next, destination: destination,
+                                     targets: migration, pending: pending, draft: draft, manual: manualRecovery)
             return true
         } catch {
             if interrupting {
@@ -163,7 +156,71 @@ extension PanelModel {
         }
     }
 
-    func applyHandoff(pool: UUID, from targets: [Target], to next: Profile, host: String) throws {
+    // After launch, the verified destination owns the instance even if the
+    // server loses a continuation reply. Persist the owner and all one-shot
+    // claims in a single journal write before sending the first continuation.
+    private func finishRotation(_ binding: CodexGuard, pool: ResourcePool, epoch: UUID, to next: Profile,
+                                destination: Endpoint, targets: [Target], pending: [Observation],
+                                draft: MainDraft?, manual: Bool) async throws {
+        let id = pool.id
+        let main = binding.environment == .daily
+        func sameWindow() -> Bool {
+            if main { return Desktop.mainEndpoint() == destination }
+            return destination.belongs(to: pool) && Desktop.running(next.id) == destination
+        }
+        guard journal.state.guards[id] == binding, !binding.isMonitor, book.pool(id) == pool,
+              !destination.isNative, sameWindow() else { throw CodexIssue.ownership }
+        let host = main ? PrivateFiles.fingerprint("local", next.owner) : destination.instance.uuidString
+        try applyHandoff(pool: id, from: targets, to: next, host: host, claiming: pending)
+        if main { recognizedMain = nil }
+        else { window = next.id; windowPoolID = id }
+        pendingWake = true
+        let newBinding = journal.state.guards[id]
+        let migrated = journal.state.records.values.filter { $0.poolID == id }
+        func validateDestination() throws {
+            try Task.checkCancellation()
+            guard online, epoch == connectionEpoch, manual || busy == nil, sameWindow(),
+                  journal.state.guards[id] == newBinding, newBinding?.accountID == next.id,
+                  book.pool(id) == pool, !activeAPIs.contains(id), !remoteOperations.contains(id),
+                  migrated.allSatisfy({ journal.state.records[$0.target.id] == $0 }),
+                  let member = guardMembers(in: id).first(where: {
+                      $0.id == next.id && $0.account == next.account && $0.owner == next.owner && !$0.needsLogin
+                  }), let quota = member.current(at: Date()), !quota.lowForGuard,
+                  quota.usable(at: Date(), for: member.account) else { throw CodexIssue.mainChanged }
+        }
+        do {
+            try validateDestination()
+            if !pending.isEmpty {
+                if main {
+                    try await accounts.resumeMain(pending, to: next, validate: validateDestination)
+                } else {
+                    try await accounts.continueGuard(pending, profile: next, endpoint: destination, validate: validateDestination)
+                }
+            }
+            try validateDestination()
+        } catch {
+            guard journal.state.guards[id] == newBinding else { throw error }
+            let message = "已切换至 " + next.displayName + "，未确认全部任务已继续。请核对原会话和输入队列，避免重复发送。"
+            rotationChecks[id] = .distantFuture
+            rotationNotes[id] = message
+            if let target = migrated.first?.target {
+                var post = false
+                try? journal.update { state in
+                    post = state.notifyOnce(.uncertain, target: target, event: "unconfirmed-" + destination.instance.uuidString)
+                }
+                if post { notify?(.uncertain, target) }
+            }
+            flash(message, for: 14)
+            return
+        }
+        rotationChecks[id] = nil
+        rotationNotes[id] = nil
+        flash("已切换至 " + next.displayName + (pending.isEmpty ? "，请核对原会话" : "，原任务已继续"), for: 10)
+        await returnToDraft(draft, destination: destination, account: main ? nil : next.id)
+    }
+
+    func applyHandoff(pool: UUID, from targets: [Target], to next: Profile, host: String,
+                      claiming pending: [Observation] = []) throws {
         guard Set(targets.map(\.thread)).count == targets.count,
             Set(targets) == Set(journal.state.records.values.filter { $0.poolID == pool }.map(\.target)),
             next.poolID == pool, next.source == nil, !host.isEmpty else { throw CodexIssue.ownership }
@@ -174,7 +231,9 @@ extension PanelModel {
         })
         let migrated = Dictionary(uniqueKeysWithValues: replacements.values.map { ($0.thread, $0) })
         try journal.update { state in
-            guard migrated.values.allSatisfy({ state.records[$0.id] == nil }) else { throw CodexIssue.ownership }
+            guard let binding = state.guards[pool], migrated.values.allSatisfy({ state.records[$0.id] == nil })
+            else { throw CodexIssue.ownership }
+            if !pending.isEmpty { try state.claimRotation(pending, binding: binding) }
             try state.switchCodex(pool: pool, accountID: next.id, account: next.account, host: host)
             try state.migrateCodexSessions(migrated, pool: pool)
         }
@@ -201,12 +260,71 @@ extension PanelModel {
             || journal.state.records.values.contains { $0.target.environment == .isolated(profile.id) }
     }
 
+    func confirmIsolatedRestart(name: String, previous: String? = nil) throws {
+        guard !demo, !snapshot else { throw CodexIssue.ownership }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        if let previous {
+            alert.messageText = "将同池独立窗口从「" + previous + "」切换到「" + name + "」？"
+        } else {
+            alert.messageText = "重开独立 Codex 并启用续跑？"
+        }
+        alert.informativeText = "只会重开这个独立实例，保留池内项目和会话，不会自动发送消息。" +
+            "当前窗口没有实时控制连接，无法确认任务和草稿。请确认所有任务已停止、审批已处理并保存草稿，再关闭并重开。"
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "已保存，重开窗口")
+        guard alert.runModal() == .alertSecondButtonReturn else { throw CancellationError() }
+    }
+
+    // Only a native window in this exact pool can be manually replaced from
+    // an account row. A managed renderer requires its own guard workflow.
+    func nativePeer(for profile: Profile, running: (UUID) -> Endpoint?) throws -> (Profile, Endpoint)? {
+        guard let pool = book.pool(profile.poolID), pool.mode == .codex else { return nil }
+        let peers = book.members(pool.id).compactMap { member -> (Profile, Endpoint)? in
+            guard member.id != profile.id, member.source == nil, let endpoint = running(member.id),
+                  endpoint.poolID == pool.id, endpoint.environmentID == pool.environmentID else { return nil }
+            return (member, endpoint)
+        }
+        guard let peer = peers.first else { return nil }
+        guard peers.count == 1, peer.1.isNative, !usedByGuard(peer.0), !usedByGuard(profile),
+              !launchingAccountIDs.contains(peer.0.id), !openingIsolatedIDs.contains(peer.0.id)
+        else { throw CodexIssue.instanceBusy }
+        return peer
+    }
+
     func openIsolatedWindow(_ profile: Profile, poolID: UUID?, background: Bool = false, managed: Bool = false) async throws -> Endpoint {
         guard openingIsolatedIDs.insert(profile.id).inserted else { throw StorageError.busy }
         defer { openingIsolatedIDs.remove(profile.id) }
-        return try await Desktop.open(
-            profile, poolID: poolID, environmentID: poolID.flatMap { book.pool($0)?.environmentID },
-            background: background, managed: managed)
+        let epoch = connectionEpoch
+        let pool = book.pool(poolID)
+        let peer = try managed ? nil : nativePeer(for: profile, running: Desktop.running)
+        if let (old, _) = peer {
+            try confirmIsolatedRestart(name: profile.displayName, previous: old.displayName)
+        }
+        var draft: MainDraft?
+        let destination = try await accounts.openInstance(profile, poolID: poolID, environment: pool?.environmentID,
+            background: background, managed: managed, replacing: peer.map { ($0.0.id, $0.1) }, expectedSource: peer?.0,
+            beforeClose: { [self] in
+                guard let (old, source) = peer else { return }
+                draft = Desktop.captureDraft(endpoint: source, threads: [], manualAccount: old.id)
+                retainDraft(draft)
+            }, validate: { [self] in
+                guard online, epoch == connectionEpoch, book.pool(poolID) == pool,
+                      book.accounts.contains(where: {
+                          $0.id == profile.id && $0.owner == profile.owner && $0.account == profile.account && $0.poolID == poolID
+                      }) else { throw PoolIssue.outdated }
+                if let (old, _) = peer {
+                    guard !usedByGuard(old), !usedByGuard(profile), book.members(poolID).contains(where: {
+                        $0.id == old.id && $0.owner == old.owner && $0.account == old.account
+                    }) else { throw PoolIssue.outdated }
+                }
+            })
+        if let (old, _) = peer {
+            if window == old.id { window = profile.id; windowPoolID = poolID }
+            openAccountIDs.remove(old.id)
+            await returnToDraft(draft, destination: destination, account: profile.id)
+        }
+        return destination
     }
 
     func launchAccount(_ id: UUID) {
@@ -247,7 +365,6 @@ extension PanelModel {
         guard !demo else { return }
         guard !usedByGuard(profile) else { throw PoolIssue.apiGuardConflict }
         if profile.source == .linkedCodex {
-            let app = try Installation().app
             let linked: Profile
             do {
                 linked = try await accounts.linkedProfile(name: profile.name, matching: profile)
@@ -265,23 +382,22 @@ extension PanelModel {
                 guard let i = book.accounts.firstIndex(where: { $0.id == linked.id }) else { throw PoolIssue.unknown }
                 book.accounts[i] = linked
             }
-            let targets = windowTargets()
-            let candidates = targets.filter { $0.value == profile.id }
-            if let pid = candidates.first?.key, let target = NSRunningApplication(processIdentifier: pid) {
-                guard target.bundleURL?.standardizedFileURL == app.standardizedFileURL, target.activate(options: []) else { throw CodexIssue.ownership }
-            } else {
-                guard NSRunningApplication.runningApplications(withBundleIdentifier: Installation.bundleID).isEmpty
-                else { throw CodexIssue.ownership }
-                let config = NSWorkspace.OpenConfiguration()
-                config.activates = true
-                _ = try await NSWorkspace.shared.openApplication(at: app, configuration: config)
+            try await Desktop.showMain()
+            if let main = try Desktop.mainApplication(), let start = main.launchDate {
+                recognizedMain = (main.processIdentifier, start, linked.id, Date())
             }
         } else {
             guard profile.source == nil else { throw CodexIssue.ownership }
             if Desktop.running(profile.id) != nil {
                 try Desktop.activate(profile.id)
+            } else if try await accounts.activateMainIfCurrent(profile, recognized: recognizedMain?.id == profile.id) {
+                foregroundAccount = profile.id
+                openAccountIDs.insert(profile.id)
+                return
             } else {
-                _ = try await openIsolatedWindow(profile, poolID: profile.poolID)
+                try await readAccount(profile, requireModel: true)
+                guard let fresh = book.accounts.first(where: { $0.id == profile.id }), !usedByGuard(fresh) else { throw PoolIssue.outdated }
+                _ = try await openIsolatedWindow(fresh, poolID: fresh.poolID)
             }
             // A window switch must not move a guard to another account.
             if window == nil || (window != profile.id && conversations.isEmpty) {
@@ -309,19 +425,11 @@ extension PanelModel {
         }
         let others = NSRunningApplication.runningApplications(withBundleIdentifier: Installation.bundleID)
             .filter { !$0.isTerminated && result[$0.processIdentifier] == nil && (try? Desktop.defaultDirectory($0.processIdentifier)) == true }
-        if others.count == 1, let id = mainGuard?.accountID, openingIsolatedIDs.isEmpty {
+        if others.count == 1, let recognizedMain, recognizedMain.pid == others[0].processIdentifier,
+           recognizedMain.start == others[0].launchDate, let id = recognizedMain.id, openingIsolatedIDs.isEmpty,
+           Date().timeIntervalSince(recognizedMain.checked) < 90, book.accounts.contains(where: { $0.id == id }) {
             result[others[0].processIdentifier] = id
             return result
-        }
-        let linked = book.accounts.filter {
-            $0.source == .linkedCodex && !$0.needsLogin && !$0.readFailed
-                && $0.history.last?.account == $0.account
-                && now.timeIntervalSince($0.history.last?.checked ?? .distantPast) <= 310
-        }
-        if others.count == 1, linked.count == 1, openingIsolatedIDs.isEmpty,
-           let path = others[0].bundleURL?.standardizedFileURL.path,
-           ["/Applications/ChatGPT.app", "/Applications/Codex.app"].contains(path) {
-            result[others[0].processIdentifier] = linked[0].id
         }
         return result
     }
@@ -418,43 +526,28 @@ extension PanelModel {
         try validate()
         guard (main ? Desktop.mainEndpoint() : Desktop.running(source.id)) == nil,
               Desktop.running(next.id) == nil else { throw CodexIssue.ownership }
-        try await Desktop.synchronizeTools(from: source.id, to: next.id)
         try validate()
-        let host: String
+        _ = try journal.state.checkRotationClaims(failed, binding: binding)
+        var draft: MainDraft?
+        let destination: Endpoint
         if main {
             guard Desktop.mainEndpoint() == nil, Desktop.running(next.id) == nil else { throw CodexIssue.ownership }
-            let draft = Desktop.captureDraft(endpoint: nil, threads: targets.map(\.thread))
-            retainDraft(draft)
-            try await Desktop.restartMain(accountID: next.id)
-            try await accounts.verifyMainAccount(next)
-            try validate()
-            if !failed.isEmpty {
-                rotationChecks[id] = .distantFuture
-                try await accounts.resumeMain(failed, to: next, validate: validate)
-            }
-            host = PrivateFiles.fingerprint("local", next.owner)
-            try validate()
-            try applyHandoff(pool: id, from: targets, to: next, host: host)
-            await returnToDraft(draft, destination: Desktop.mainEndpoint())
+            let expectedApplication = try mainApplicationForLaunch()
+            try await accounts.switchMain(to: next, controlled: true, expected: nil, expectedApplication: expectedApplication,
+                beforeClose: { [self] in
+                    draft = Desktop.captureDraft(endpoint: nil, threads: targets.map(\.thread))
+                    retainDraft(draft)
+                }, validate: validate)
+            guard let current = Desktop.mainEndpoint() else { throw CodexIssue.mainControl }
+            destination = current
         } else {
             guard Desktop.running(source.id) == nil, Desktop.running(next.id) == nil,
-                  let destination = try await guardEndpoint(for: next, in: id, epoch: epoch, allowExisting: false),
-                  destination.belongs(to: pool) else { throw CodexIssue.ownership }
-            try validate()
-            if !failed.isEmpty {
-                rotationChecks[id] = .distantFuture
-                try await accounts.continueGuard(failed, profile: next, endpoint: destination, validate: validate)
-            }
-            host = destination.instance.uuidString
-            try validate()
-            try applyHandoff(pool: id, from: targets, to: next, host: host)
-            window = next.id
-            windowPoolID = id
+                  let instance = try await guardEndpoint(for: next, in: id, epoch: epoch, allowExisting: false),
+                  instance.belongs(to: pool) else { throw CodexIssue.ownership }
+            destination = instance
         }
-        rotationChecks[id] = nil
-        rotationNotes[id] = nil
-        pendingWake = true
-        flash("已切换至 " + next.displayName + (failed.isEmpty ? "，请核对原会话" : "，已继续额度中断的任务"))
+        try await finishRotation(binding, pool: pool, epoch: epoch, to: next, destination: destination,
+                                 targets: targets, pending: failed, draft: draft, manual: true)
         return true
     }
 }

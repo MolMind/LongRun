@@ -125,6 +125,55 @@ struct QuotaTests {
         a.readFailed = true
         #expect(scope.remainingPercent(in: [a], at: now) == nil)
     }
+
+    @Test func poolAveragesOnlyConfirmedReadingsAndRecoversAfterRefresh() {
+        let scope = TaskScope.pool(pool)
+        var a = Profile(owner: "a", account: "a", name: "A", poolID: pool)
+        var b = Profile(owner: "b", account: "b", name: "B", poolID: pool)
+        b.history.append(read(60, owner: "b"))
+        #expect(scope.remainingPercent(in: [a, b], at: now) == 60)
+        for sample in [read(90, age: 301), read(90, reset: 0), read(90, owner: "other"),
+                       read(90, allowed: nil), read(90, allowed: false), read(101)] {
+            a.history.append(sample)
+            let averages = scope.quotaAverages(in: [a, b], at: now)
+            #expect(averages.missing == 1)
+            #expect(averages.remainingPercent() == 60)
+            #expect(averages.remainingPercent(minutes: 300) == 60)
+            #expect(averages.nextReset == now + 14400)
+        }
+        a.history.append(read(20))
+        a.readFailed = true
+        #expect(scope.remainingPercent(in: [a, b], at: now) == 60)
+        a.readFailed = false
+        a.needsLogin = true
+        #expect(scope.remainingPercent(in: [a, b], at: now) == 60)
+        a.needsLogin = false
+        a.history.append(read(30, age: -1))
+        #expect(scope.remainingPercent(in: [a, b], at: now + 1) == 45)
+        #expect(scope.remainingPercent(in: [a, b], at: now + 301) == 30)
+        #expect(scope.remainingPercent(in: [a, b], at: now + 302) == nil)
+    }
+
+    @Test func windowAveragesUseTheirOwnReadingsAndZeroDoesNotProvePoolExhaustion() {
+        let scope = TaskScope.pool(pool)
+        var a = Profile(owner: "a", account: "a", name: "A", poolID: pool)
+        var b = Profile(owner: "b", account: "b", name: "B", poolID: pool)
+        a.history.append(read(0, allowed: false))
+        #expect(scope.remainingPercent(in: [a, b], at: now) == 0)
+        #expect(scope.availability(in: [a, b], at: now) == .unknown)
+        #expect(scope.selection(from: [a, b], compatible: [a.id, b.id], at: now) == nil)
+        b.history.append(Reading(account: "b", checked: now, windows: [
+            .init(id: "w1", minutes: 10080, remaining: 60, reset: now + 800),
+            .init(id: "w2", minutes: 10080, remaining: 40, reset: now + 900)
+        ], allowed: true))
+        let averages = scope.quotaAverages(in: [a, b], at: now)
+        #expect(averages.missing == 0)
+        #expect(averages.remainingPercent() == 20)
+        #expect(averages.remainingPercent(minutes: 300) == 0)
+        #expect(averages.remainingPercent(minutes: 10080) == 60)
+        #expect(scope.quotaAverages(in: [b], at: now).remainingPercent(minutes: 300) == nil)
+    }
+
     @Test func p3bTrendsRequireReliableSamples() {
         for (index, previous) in [
             read(22, age: 600), read(22, age: 600, reset: 3600),

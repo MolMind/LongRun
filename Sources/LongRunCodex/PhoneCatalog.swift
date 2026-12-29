@@ -6,21 +6,49 @@ import LongRunCore
 package struct PhoneCatalog {
     package enum Result: Equatable {
         case refresh(Profile)
+        case switchMain(Profile)
         case moved(UUID)
         case reordered
         case saved(UUID)
         case deleted(UUID)
     }
 
+    // Constructed only by the Mac. No remote field can designate a source
+    // instance, override a guard, or grant a phone access to a different pool.
+    package struct Main: Equatable {
+        package let binding: CodexGuard
+        package let endpoint: UUID
+        package let accountID: UUID
+        package let candidates: Set<UUID>
+
+        package init?(book: Book, watch: WatchState, active: UUID, endpoint: UUID, unavailable: Set<UUID>) {
+            guard let binding = watch.guards.values.first(where: { $0.environment == .daily }),
+                  binding.permitsPhoneSwitch, binding.accountID == active,
+                  let pool = book.pool(binding.poolID), pool.mode == .codex, pool.environmentID == binding.environmentID,
+                  let account = book.members(pool.id).first(where: { $0.id == active }),
+                  account.source == nil, !account.needsLogin, account.account == binding.account,
+                  binding.host == PrivateFiles.fingerprint("local", account.owner) else { return nil }
+            self.binding = binding
+            self.endpoint = endpoint
+            accountID = active
+            candidates = Set(book.members(pool.id).filter {
+                $0.source == nil && !$0.needsLogin && $0.account != account.account && $0.id != active
+                    && !unavailable.contains($0.id)
+            }.map(\.id))
+        }
+    }
+
     package struct Locks {
         let guardedPools: Set<UUID>
         let apiPools: Set<UUID>
         let accounts: Set<UUID>
+        let main: Main?
 
-        package init(guardedPools: Set<UUID> = [], apiPools: Set<UUID> = [], accounts: Set<UUID> = []) {
+        package init(guardedPools: Set<UUID> = [], apiPools: Set<UUID> = [], accounts: Set<UUID> = [], main: Main? = nil) {
             self.guardedPools = guardedPools
             self.apiPools = apiPools
             self.accounts = accounts
+            self.main = main
         }
     }
 
@@ -63,6 +91,14 @@ package struct PhoneCatalog {
                 guard let ids = edit.accountIds, !ids.isEmpty, edit.accountId == ids.first, edit.poolId == nil else { throw CodexIssue.rejected }
                 try draft.reorderAccounts(ids)
                 outcome = .reordered
+            case "switchMain":
+                guard ["account.catalog", "pool.read", "session.control"].allSatisfy(request.scopes.contains),
+                      let main = locks.main, let id = edit.accountId, main.candidates.contains(id),
+                      !locks.accounts.contains(id), !apiPools.contains(main.binding.poolID),
+                      edit.accountIds == nil, edit.poolId == nil,
+                      let profile = book.members(main.binding.poolID).first(where: { $0.id == id }),
+                      profile.source == nil, !profile.needsLogin else { throw CodexIssue.rejected }
+                return .switchMain(profile)
             case "refresh":
                 guard let account = book.accounts.first(where: { $0.id == edit.accountId }), edit.accountIds == nil else { throw CodexIssue.rejected }
                 guard account.canRefreshQuota, edit.poolId == nil else { throw CodexIssue.rejected }
@@ -112,6 +148,14 @@ package struct PhoneCatalog {
     }
 
     package static func failure(_ error: Error) -> String {
+        if let issue = error as? CodexIssue {
+            switch issue {
+            case .mainChanged, .mainControl: return "请核对主窗口是否空闲、草稿是否已保存及 Mac 辅助功能权限。"
+            case .rollbackUncertain: return "切换结果待核实，请先在 Mac 检查当前登录。"
+            case .quota, .model: return "目标账号额度不足或当前模型不可用。"
+            default: break
+            }
+        }
         if let issue = error as? PoolIssue { return issue.message }
         if error is StorageError { return "Mac 正忙或无法保存，请稍后重试。" }
         return "操作未完成，请核对 Mac 的登录状态、网络和权限。"

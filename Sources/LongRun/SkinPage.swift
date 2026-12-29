@@ -4,6 +4,7 @@ struct SkinPage: View {
     @ObservedObject var skin: LaunchSkin
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @State private var showPrivacy = false
     @State private var hovered: String?
     @ObservedObject private var library: SkinLibrary
     init(skin: LaunchSkin) {
@@ -25,7 +26,7 @@ struct SkinPage: View {
         .alert("无法加载启动动画", isPresented: $skin.unavailable) {
             Button("好", role: .cancel) {}
         } message: {
-            Text("请重新安装这款皮肤，并确认当前设备支持 Metal。")
+            Text(skin.selection == .video ? "启动视频无法播放，请重新安装这款皮肤。" : "请重新安装这款皮肤，并确认当前设备支持 Metal。")
         }
     }
 
@@ -33,6 +34,21 @@ struct SkinPage: View {
         BoardHeader {
             Text("启动皮肤").font(.heading(20))
             Spacer()
+            Button {
+                showPrivacy.toggle()
+            } label: {
+                Label("使用统计", systemImage: "chart.bar").font(.label(13))
+            }.buttonStyle(.plain).foregroundStyle(Color.muted)
+                .popover(isPresented: $showPrivacy) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Toggle("分享匿名使用统计", isOn: Binding(get: { library.sharesUsage }, set: library.setSharing))
+                            .toggleStyle(.switch)
+                        Text(
+                            "默认开启。开启后向 " + (library.endpointHost)
+                                + " 发送 LongRun 启动及皮肤安装、更新、预览、应用、播放、卸载事件，仅包含版本和相关皮肤 ID。")
+                        Text("不含账号、设备标识或会话内容。关闭后停止发送，已汇总的次数保留最多 90 天。")
+                    }.font(.label(13)).fixedSize(horizontal: false, vertical: true).padding(18).frame(width: 320)
+                }
             if library.refreshing {
                 ProgressView().controlSize(.small)
             } else {
@@ -149,7 +165,7 @@ struct SkinPage: View {
                             }.font(.label(13)).buttonStyle(.plain)
                         }
                         if let note = library.notice { Text(note).font(.label(13)).foregroundStyle(Color.muted) }
-                        settings
+                        settings(item)
                         Text(reduceMotion ? "已开启减少动态效果，仅支持手动预览。" : "保持 LongRun 运行，启动 Codex 时自动播放。点击画面即可跳过。")
                             .font(.label(13)).foregroundStyle(Color.caption)
                             .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
@@ -176,9 +192,15 @@ struct SkinPage: View {
         }.clipped().accessibilityHidden(true)
     }
 
-    private var settings: some View {
+    private func settings(_ item: SkinItem) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             switch skin.selection {
+            case .video:
+                Text("启动动画").font(.heading(15))
+                Text(item.edition).font(.label(14)).foregroundStyle(Color.muted)
+            case .iMiss:
+                Text("雪中手写").font(.heading(15))
+                Text("I Miss ♡ · 银白线稿 · 星瞳上色").font(.label(14)).foregroundStyle(Color.muted)
             case .meadow, .daisy:
                 let lines = skin.selection == .meadow ? SkinTheme.meadowLines : SkinTheme.daisyLines
                 Text(skin.selection == .meadow ? "场景题词" : "漫画对白").font(.heading(15))
@@ -218,7 +240,7 @@ struct SkinPage: View {
             HStack {
                 Text("播放速度").font(.heading(15))
                 Spacer()
-                Text(String(format: "%.1f 秒", LaunchSkin.duration / skin.speed)).font(.figure(13)).foregroundStyle(
+                Text(String(format: "%.1f 秒", item.duration / skin.speed)).font(.figure(13)).foregroundStyle(
                     Color.muted)
             }
             HStack(spacing: 0) {
@@ -239,7 +261,7 @@ private struct SkinPoster: View {
     @State private var image: NSImage?
     var body: some View {
         ZStack {
-            if let image {
+            if let image = library.installedCover(item) ?? image {
                 Image(nsImage: image).resizable().scaledToFill()
             } else {
                 Image(systemName: "photo").foregroundStyle(Color.caption)

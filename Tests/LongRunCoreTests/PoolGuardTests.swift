@@ -199,3 +199,44 @@ extension PoolGuardTests {
         try state.bindCodex(pool: UUID(), environment: .daily, host: "second", account: "b", accountID: next, at: time)
     }
 }
+
+extension PoolGuardTests {
+    @Test func monitorSurvivesRestartWithoutControlOrDuplicateResumption() throws {
+        let folder = try PrivateFiles.directory(URL.temporaryDirectory.appending(path: UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "guard.json")
+        let pool = ResourcePool(name: "main")
+        var account = Profile(owner: "a", account: "a", name: "A", poolID: pool.id)
+        let now = Date()
+        account.history.append(Reading(account: "a", checked: now,
+            windows: [.init(id: "s", minutes: 300, remaining: 1, reset: nil)], allowed: true))
+        let target = Target(environment: .daily, host: "host", account: "a", workspace: "one", thread: "1")
+        let event = Observation(target: target, turn: "turn-1", activity: .running, time: now)
+        do {
+            let journal = try WatchJournal(url: file)
+            try journal.update { state in
+                try state.bindCodex(pool: pool.id, environmentID: pool.environmentID, environment: .daily,
+                                    host: "host", account: account.account, accountID: account.id, at: now, monitorOnly: true)
+            }
+            #expect(throws: PoolIssue.self) { try journal.update { try $0.attach(target, to: pool.id, at: now) } }
+            #expect(!journal.state.canRotate(pool: pool, account: account, host: "host", observed: [event], at: now))
+        }
+        do {
+            let journal = try WatchJournal(url: file)
+            let original = try #require(journal.state.guards[pool.id])
+            #expect(original.isMonitor)
+            #expect(throws: PoolIssue.self) { try journal.update { try $0.claimRotation([event], binding: original) } }
+            try journal.update { state in
+                try state.switchCodex(pool: pool.id, accountID: account.id, account: account.account, host: "host", enableControl: true)
+                try state.attach(target, to: pool.id, at: now)
+                state.records[target.id]?.observe(event)
+            }
+            let upgraded = try #require(journal.state.guards[pool.id])
+            #expect(!upgraded.isMonitor && original.authorization != upgraded.authorization)
+            try journal.update { try $0.claimRotation([event], binding: upgraded) }
+        }
+        let reloaded = try WatchJournal(url: file)
+        let binding = try #require(reloaded.state.guards[pool.id])
+        #expect(throws: PoolIssue.self) { try reloaded.update { try $0.claimRotation([event], binding: binding) } }
+    }
+}

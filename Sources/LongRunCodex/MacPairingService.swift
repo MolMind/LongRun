@@ -147,7 +147,7 @@ package struct PendingPairing: Sendable, Equatable {
     private var sentSequence = 0
     private var generation = 0
     private var outboundSequences: [String: Int] = [:]
-    private var syncRoutes: [String: (target: String, route: PairingRoute, generation: Int, cards: Bool)] = [:]
+    private var syncRoutes: [String: (target: String, route: PairingRoute, generation: Int, cards: Bool, mainSwitch: Bool)] = [:]
     private var connected = false
 
     package init(configuration: RelayConfiguration, identity: HostRelayIdentity) {
@@ -449,7 +449,7 @@ package struct PendingPairing: Sendable, Equatable {
         let id = command.route.id
         var body = payload
         if type == "session.snapshot" {
-            body = grant.snapshot(payload, cards: syncRoutes[id]?.cards == true)
+            body = grant.snapshot(payload, cards: syncRoutes[id]?.cards == true, mainSwitch: syncRoutes[id]?.mainSwitch == true)
             lastVersions[id] = body["snapshotVersion"] as? Int
         } else if type == "session.event" {
             lastVersions[id] = body["nextSnapshotVersion"] as? Int
@@ -552,7 +552,11 @@ package struct PendingPairing: Sendable, Equatable {
                     let op = body["operationId"] as? String, UUID(uuidString: op) != nil else { return }
                 let scope: String
                 switch type {
-                case "catalog.update": scope = "account.manage"
+                case "catalog.update":
+                    if body["action"] as? String == "switchMain" {
+                        guard syncRoutes[route.id]?.mainSwitch == true, syncRoutes[route.id]?.cards == true else { return }
+                    }
+                    scope = "account.manage"
                 case "pool.update": scope = "pool.manage"
                 default: scope = ["followUp", "pause", "resume"].contains(body["action"] as? String ?? "") ? "session.control" : "decision.submit"
                 }
@@ -564,7 +568,8 @@ package struct PendingPairing: Sendable, Equatable {
             guard body["deviceId"] as? String == identity.deviceId,
                 number >= (syncRoutes[route.id]?.generation ?? 0) else { return }
             let newConnection = syncRoutes[route.id]?.generation != number
-            syncRoutes[route.id] = (target: source, route: route, generation: number, cards: body["accountCards"] as? Bool == true)
+            syncRoutes[route.id] = (target: source, route: route, generation: number,
+                                     cards: body["accountCards"] as? Bool == true, mainSwitch: body["mainSwitch"] as? Bool == true)
             let info = grant.manages ? Self.phoneInfo(body) : nil
             if newConnection || (info != nil && grant.device != info) {
                 grants[route.id]?.lastConnected = Date()
@@ -574,7 +579,7 @@ package struct PendingPairing: Sendable, Equatable {
             }
             guard let snapshot = provideSync?(body), let version = snapshot["snapshotVersion"] as? Int else { return }
             lastVersions[route.id] = version
-            try await send(type: "session.snapshot", target: source, payload: grant.snapshot(snapshot, cards: syncRoutes[route.id]?.cards == true), pairing: route,
+            try await send(type: "session.snapshot", target: source, payload: grant.snapshot(snapshot, cards: syncRoutes[route.id]?.cards == true, mainSwitch: syncRoutes[route.id]?.mainSwitch == true), pairing: route,
                            generationOverride: number, sequenceOverride: nextSequence(for: route.id))
         default: observeFrame?(data)
         }
@@ -588,7 +593,7 @@ package struct PendingPairing: Sendable, Equatable {
             lastVersions[pairingID] = version
             do {
                 try await send(
-                    type: "session.snapshot", target: entry.target, payload: grant.snapshot(payload, cards: entry.cards),
+                    type: "session.snapshot", target: entry.target, payload: grant.snapshot(payload, cards: entry.cards, mainSwitch: entry.mainSwitch),
                     pairing: entry.route, generationOverride: entry.generation,
                     sequenceOverride: nextSequence(for: pairingID))
             } catch {
@@ -654,7 +659,7 @@ package struct PendingPairing: Sendable, Equatable {
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw CodexIssue.relay("无效的 HTTP 响应") }
         guard (200..<300).contains(http.statusCode) else {
-            if http.statusCode == 401 { throw CodexIssue.relay("注册令牌无效，请检查服务器配置。") }
+            if http.statusCode == 401 { throw CodexIssue.relay("注册令牌无效，请检查 服务器配置。") }
             throw CodexIssue.relay("服务暂时不可用（HTTP \(http.statusCode)）。")
         }
         guard let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {

@@ -20,10 +20,27 @@ extension PanelReview {
         model.book.accounts = [linked, login, empty, stale, eligible, other]
         model.window = empty.id
         model.windowPoolID = pool.id
+        let native = Endpoint(instance: UUID(), pid: 0, socketID: UUID(), desktop: 1, launched: time,
+                              poolID: pool.id, environmentID: pool.environmentID)
+        var otherPool = native
+        otherPool.environmentID = UUID()
+        guard try model.nativePeer(for: eligible, running: { $0 == empty.id ? native : nil })?.0.id == empty.id,
+              try model.nativePeer(for: eligible, running: { $0 == empty.id ? otherPool : nil }) == nil
+        else { throw Failure("native window must belong to the exact pool environment") }
+        let controlled = Endpoint(instance: UUID(), pid: 2, socketID: UUID(), desktop: 1, launched: time,
+                                  poolID: pool.id, environmentID: pool.environmentID)
+        do {
+            _ = try model.nativePeer(for: eligible, running: { $0 == empty.id ? controlled : nil })
+            throw Failure("managed peer should be protected")
+        } catch CodexIssue.instanceBusy {}
+        do {
+            _ = try model.nativePeer(for: eligible, running: { $0 == empty.id || $0 == login.id ? native : nil })
+            throw Failure("ambiguous native peers")
+        } catch CodexIssue.instanceBusy {}
         let ids = Set(model.book.accounts.map(\.id))
         guard model.operations(for: .account(linked.id)) == [.webLogin, .removeAccount],
             model.operations(for: .account(login.id)) == [.signIn, .removeAccount],
-            model.operations(for: .account(eligible.id)) == [.removeAccount],
+            model.operations(for: .account(eligible.id)) == [.switchMain, .removeAccount],
             model.accountStatus(empty) == "额度用尽", model.accountStatus(linked) == "本机只读",
             model.orderedMembers(pool.id).first?.id == eligible.id,
             model.guardOrder(in: pool.id, verified: ids, preferred: empty.id, at: time) == [eligible]
@@ -84,7 +101,20 @@ extension PanelReview {
         guard try await model.verifiedGuardCandidates(in: pool.id, replacing: recovered.id).first?.id == replacement.id
         else { throw Failure("rotation must prefer a healthy same-pool account") }
         model.book.accounts.removeLast(2)
-        try model.applyHandoff(pool: pool.id, from: [original.target], to: replacement, host: "new")
+        do {
+            _ = try model.nativePeer(for: replacement, running: { $0 == recovered.id ? native : nil })
+            throw Failure("native peer on a guarded pool")
+        } catch CodexIssue.instanceBusy {}
+        let event = Observation(target: original.target, turn: "test-handoff", activity: .running, time: time)
+        try model.applyHandoff(pool: pool.id, from: [original.target], to: replacement, host: "new", claiming: [event])
+        guard let nextBinding = model.journal.state.guards[pool.id], let newTarget = model.conversations.first?.target
+        else { throw Failure("handoff did not persist a new binding") }
+        do {
+            let replay = Observation(target: newTarget, turn: event.turn, activity: .running, time: time)
+            _ = try model.journal.state.checkRotationClaims([replay], binding: nextBinding)
+            throw Failure("handoff allowed duplicate continuation")
+        } catch PoolIssue.outdated {}
+        print("PASS scoped native switch, guarded peers, ambiguous windows and one-shot handoff")
         guard model.conversations.last == unrelated, model.conversations[0].target.account == replacement.account,
             model.journal.state.records[original.id] == nil else { throw Failure("handoff leaked across pools") }
         try model.recordReadFailure(CodexIssue.identity, for: recovered, epoch: epoch, at: time + 4)
@@ -109,6 +139,43 @@ extension PanelReview {
         guard model.journal.state.records[local.id]?.poolID == pool.id else { throw Failure("main discovery") }
         model.revokeCodex(pool.id)
         guard model.mainGuard == nil, model.journal.state.records[local.id] == nil else { throw Failure("main revocation") }
+        model.home()
+        guard !model.chooseMainTurns([], for: replacement, binding: nil), model.current == .home else {
+            throw Failure("idle main switch opened a confirmation page")
+        }
+        do {
+            _ = try model.mainApplicationForLaunch()
+            throw Failure("demo invoked the live desktop")
+        } catch CodexIssue.ownership {}
+        let monitor = try PanelModel(demo: true)
+        monitor.load(.groupScope)
+        let linkedPool = monitor.book.pools[0]
+        linked.poolID = linkedPool.id
+        monitor.book.accounts = [linked]
+        monitor.selectMainCodex()
+        guard monitor.guardPools.contains(where: { $0.id == linkedPool.id }), monitor.guardMembers(in: linkedPool.id).isEmpty
+        else { throw Failure("read-only main account eligibility") }
+        try monitor.journal.update {
+            try $0.bindCodex(pool: linkedPool.id, environmentID: linkedPool.environmentID, environment: .daily,
+                             host: PrivateFiles.fingerprint("local", linked.owner), account: linked.account,
+                             accountID: linked.id, at: time, monitorOnly: true)
+        }
+        try monitor.commit { $0.accounts[0].readFailed = true }
+        guard monitor.mainGuard?.isMonitor == true, monitor.book.accounts[0].readFailed,
+              monitor.mainGuard?.permitsPhoneSwitch == false else { throw Failure("read-only main guard") }
+        monitor.home()
+        guard let originalBinding = monitor.mainGuard else { throw Failure("missing monitor") }
+        let idle = DemoData.profile("空闲主窗口", remaining: 90, now: time, pool: linkedPool.id)
+        monitor.book.accounts.append(idle)
+        guard !monitor.chooseMainTurns([], for: idle, binding: originalBinding), monitor.current == .home else {
+            throw Failure("idle guard switch opened a confirmation page")
+        }
+        try monitor.recordMainSwitch(originalBinding, to: idle)
+        guard monitor.mainGuard?.accountID == idle.id, monitor.mainGuard?.isMonitor == true else {
+            throw Failure("idle main account switch changed observation privileges")
+        }
+        print("PASS idle main launch skips confirmation with and without a guard, preserving monitor permissions")
+        print("PASS linked-account monitoring without phone or rotation privileges")
         print("PASS main selection, ownership, discovery and revocation")
         print("PASS email labels, isolated retries, identity loss, fresh guard selection, no sign-in and scoped handoff")
     }
@@ -148,10 +215,22 @@ extension PanelReview {
         guard model.accountQuota(account).map(\.window) == [weekly] else { throw Failure("weekly-only quota") }
         model.search = ""
         model.book.accounts[0].readFailed = true
-        guard model.poolQuota(pool).remaining == nil, model.guardQuota(task).remaining == nil,
+        let partial = model.poolQuota(pool)
+        guard partial.remaining == 16, partial.tip.contains("1 个账号暂无有效读数，未计入平均值"),
+            model.guardQuota(task).remaining == 16,
+            model.guardQuota(task).tip == "运行中 · 可用额度 16%\n5 小时平均剩余 70%　周平均剩余 16%",
+            model.book.members(pool.id).count == 2
+        else { throw Failure("partial pool quota") }
+        model.book.accounts[1].needsLogin = true
+        guard model.poolQuota(pool).value == "—", model.guardQuota(task).remaining == nil,
             model.guardQuota(task).tip == "运行中 · 额度未知"
         else { throw Failure("stale quota ring") }
-        print("PASS guard quota, unknown readings, elapsed time over 24 hours and hover text")
+        model.book.accounts[0].readFailed = false
+        model.book.accounts[1].needsLogin = false
+        guard model.poolQuota(pool).remaining == 49, model.guardQuota(task).remaining == 49,
+            !model.poolQuota(pool).tip.contains("暂无有效读数")
+        else { throw Failure("recovered pool quota") }
+        print("PASS partial, unknown and recovered pool and guard quotas, elapsed time over 24 hours and hover text")
         model.load(.overview)
         guard model.visibleAccounts == model.book.accounts, !model.visibleAccounts.contains(where: { $0.id == model.daily?.id }) else {
             throw Failure("implicit daily row in accounts")
@@ -168,13 +247,15 @@ extension PanelReview {
             throw Failure("API key used as subscription")
         }
         model.load(.choose)
+        let choice = model.book.pools[0]
         guard model.projectGroups.map(\.name) == ["IdeaLoom", "LongRun"],
               model.projectGroups.map({ $0.tasks.count }) == [1, 2],
-              model.averageRemaining(model.book.pools[0], minutes: 300) == 76,
-              model.averageRemaining(model.book.pools[0], minutes: 10080) == 54
+              model.poolQuota(choice).tip.contains("5 小时平均剩余  76%"),
+              model.poolQuota(choice).tip.contains("周平均剩余  54%")
         else { throw Failure("project grouping and pool averages") }
         model.book.accounts[0].readFailed = true
-        guard model.averageRemaining(model.book.pools[0], minutes: 300) == nil else { throw Failure("missing readings") }
+        guard model.poolQuota(choice).tip.contains("5 小时平均剩余  70%"),
+              model.poolQuota(choice).tip.contains("周平均剩余  16%") else { throw Failure("partial window averages") }
         model.load(.waterfall)
         model.search = "LongRun"
         guard model.visibleTasks.count == 3 else { throw Failure("project filter") }
