@@ -53,6 +53,7 @@ import UserNotifications
             return
         }
         model = panel
+        let updates = ClientUpdate(enabled: !panel.demo && !audit)
         if !panel.demo && !audit {
             NSWorkspace.shared.notificationCenter.addObserver(
                 self, selector: #selector(codexChanged), name: NSWorkspace.didActivateApplicationNotification, object: nil)
@@ -62,6 +63,9 @@ import UserNotifications
                 self, selector: #selector(codexChanged), name: NSWorkspace.didLaunchApplicationNotification, object: nil)
             panel.skins.observeLaunches()
             panel.skins.library.record(.launch)
+            if let copy = InstalledCopy.current() {
+                panel.skins.library.recordInstallation(copy, automatic: updates.consumeUpdateMarker())
+            }
             panel.updateForeground()
             panel.restorePhoneConnections()
         }
@@ -77,7 +81,6 @@ import UserNotifications
         let size = CGSize(
             width: max(860, min(ClientWindow.initialSize.width, available.width - 30)),
             height: max(540, min(ClientWindow.initialSize.height, available.height - 30)))
-        let updates = ClientUpdate(enabled: !panel.demo && !audit)
         let client = ClientWindow(model: panel, size: size, updates: updates)
         self.client = client
         panel.webLogin.host = client

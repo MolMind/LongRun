@@ -14,6 +14,8 @@ services:
   caddy:
     image: caddy:2.8-alpine
     restart: unless-stopped
+    environment:
+      LONGRUN_RELAY_DOMAIN: ${LONGRUN_RELAY_DOMAIN}
     depends_on: [relay]
     ports:
       - "443:443"

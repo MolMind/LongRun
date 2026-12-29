@@ -267,13 +267,15 @@ struct LoginBinding: Codable, Equatable {
 
 @MainActor extension Accounts {
     package func switchMain(to profile: Profile, controlled: Bool, expected: Endpoint?, expectedApplication: NSRunningApplication? = nil,
-                            expectedSource: Profile? = nil, beforeClose: () async throws -> Void = {},
+                            expectedSource: Profile? = nil, rotation: [Observation]? = nil,
+                            beforeClose: () async throws -> Void = {},
                             confirmIdle: () throws -> Void = {},
                             validate: () throws -> Void) async throws {
         if controlled { try await prepareControl() }
         let main = try Desktop.mainApplication()
         let background = expectedSource != nil && main?.isActive != true
-        guard Desktop.running(profile.id) == nil, Desktop.mainEndpoint() == expected,
+        guard rotation == nil || (controlled && expected != nil && expectedSource != nil),
+              Desktop.running(profile.id) == nil, Desktop.mainEndpoint() == expected,
               main == (expected.flatMap(Desktop.application) ?? expectedApplication),
               expectedApplication == nil || expectedApplication == main,
               expectedApplication?.isTerminated != true else { throw CodexIssue.mainChanged }
@@ -303,8 +305,10 @@ struct LoginBinding: Codable, Equatable {
             guard try Desktop.mainApplication() == main, Desktop.mainEndpoint() == expected else { throw CodexIssue.mainChanged }
             try await beforeClose()
             if let expected {
-                guard try await runningMainTurns().isEmpty, Desktop.mainEndpoint() == expected
-                else { throw CodexIssue.mainChanged }
+                try await localChannel(history: true, switching: false, proxy: true) { channel in
+                    try await channel.verifyMainBeforeClose(rotation: rotation, source: expectedSource)
+                }
+                guard Desktop.mainEndpoint() == expected else { throw CodexIssue.mainChanged }
             }
         }, close: {
             guard Desktop.mainEndpoint() == expected else { throw CodexIssue.mainChanged }
@@ -325,7 +329,8 @@ struct LoginBinding: Codable, Equatable {
 
     package func openInstance(_ profile: Profile, poolID: UUID?, environment: UUID?, background: Bool,
                               managed: Bool, replacing: (UUID, Endpoint)? = nil, expectedSource: Profile? = nil,
-                              beforeClose: () async throws -> Void = {}, validate: () throws -> Void = {}) async throws -> Endpoint {
+                              beforeClose: () async throws -> Void = {}, confirmIdle: () throws -> Void = {},
+                              validate: () throws -> Void = {}) async throws -> Endpoint {
         if managed { try await prepareControl() }
         try validate()
         guard let environment, let poolID else {
@@ -364,6 +369,7 @@ struct LoginBinding: Codable, Equatable {
         }, close: {
             if let (old, source) = replacing {
                 guard Desktop.running(old) == source else { throw CodexIssue.mainChanged }
+                try confirmIdle()
                 try await Desktop.stop(old)
             }
         }, idle: { try Desktop.idle(runtime) }, validate: validate) {

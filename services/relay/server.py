@@ -535,6 +535,7 @@ class Relay:
     async def start(self, host: str, port: int, health_port: int, tls: ssl.SSLContext | None):
         ws_server = await serve(self.handler, host, port, ssl=tls, max_size=MAX_FRAME, compression=None, ping_interval=20)
         from skins import Skins
+        import distribution
         skins = Skins.configured()
         async def health(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
             try:
@@ -542,16 +543,20 @@ class Relay:
                 lines = header.decode(errors="ignore").split("\r\n")
                 first = lines[0].split(" ")
                 method, path = first[0], first[1] if len(first) > 1 else "/"
-                path = path.split("?", 1)[0]
+                path, _, query = path.partition("?")
+                fields = {line.split(":", 1)[0].lower(): line.split(":", 1)[1].strip() for line in lines[1:] if ":" in line}
+                if (skins and skins.downloads and method in ("GET", "HEAD")
+                        and (match := distribution.ARCHIVE.fullmatch(path))):
+                    await distribution.download(skins.downloads, skins.root / "metrics.sqlite3", method, match, fields, writer)
+                    return
                 if path in {"/LongRun", "/LongRun/"}:
                     path = "/"
                 elif path.startswith("/LongRun/"):
                     path = path[len("/LongRun"):]
                 path = path.rstrip("/") or "/"
-                fields = {line.split(":", 1)[0].lower(): line.split(":", 1)[1].strip() for line in lines[1:] if ":" in line}
                 length = int(fields.get("content-length", "0") or "0")
                 if skins and path.startswith("/v1/skins/"):
-                    await skins.handle(method, path[len("/v1/skins"):], fields, length, reader, writer)
+                    await skins.handle(method, path[len("/v1/skins"):], fields, length, reader, writer, query)
                     return
                 if not 0 <= length <= MAX_FRAME: raise ValueError("invalid length")
                 body_bytes = await asyncio.wait_for(reader.readexactly(length), 5) if length else b""

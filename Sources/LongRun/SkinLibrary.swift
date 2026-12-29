@@ -129,7 +129,6 @@ private final class SkinProgress: NSObject, URLSessionDownloadDelegate {
         }
         return current + installed.values.filter { !listed.contains($0.id) }.sorted { $0.id < $1.id }
     }
-    var endpointHost: String { endpoint?.host ?? "未配置的皮肤服务器" }
     enum Event: String { case launch, install, update, preview, apply, play, remove }
     private final class NoRedirect: NSObject, URLSessionTaskDelegate {
         func urlSession(
@@ -142,6 +141,16 @@ private final class SkinProgress: NSObject, URLSessionDownloadDelegate {
     private static let reporting = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
     private let consentStore: UserDefaults?
     private let consentKey: String
+    private var installationHistory: InstallationHistory {
+        get {
+            guard let bytes = consentStore?.data(forKey: consentKey + ".installations"),
+                let state = try? JSONDecoder().decode(InstallationHistory.self, from: bytes) else {
+                return InstallationHistory()
+            }
+            return state
+        }
+        set { consentStore?.set(try? JSONEncoder().encode(newValue), forKey: consentKey + ".installations") }
+    }
     private var uploads = [UUID: URLSessionDataTask]()
     @Published private(set) var sharesUsage: Bool
     func setSharing(_ enabled: Bool) {
@@ -150,12 +159,16 @@ private final class SkinProgress: NSObject, URLSessionDownloadDelegate {
         if !enabled {
             for task in uploads.values { task.cancel() }
             uploads.removeAll()
+            installationHistory.stopSharing()
         }
     }
-    func record(_ event: Event, item: SkinItem? = nil) {
-        guard let endpoint, sharesUsage, consentStore != nil,
-            endpoint.scheme == "https" || (endpoint.scheme == "http" && endpoint.host == "127.0.0.1"), uploads.count < 8
+    func recordInstallation(_ copy: InstalledCopy, automatic: Bool) {
+        guard consentStore != nil,
+            let report = installationHistory.observe(copy, sharing: sharesUsage, automatic: automatic)
         else { return }
+        send(report, receipt: report.receipt)
+    }
+    func record(_ event: Event, item: SkinItem? = nil) {
         struct Report: Encodable {
             let event, app: String
             let skin: String?
@@ -165,6 +178,12 @@ private final class SkinProgress: NSObject, URLSessionDownloadDelegate {
             event: event.rawValue,
             app: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev",
             skin: item?.id, version: item?.version)
+        send(payload)
+    }
+    private func send(_ payload: some Encodable, receipt: String? = nil) {
+        guard let endpoint, sharesUsage, consentStore != nil,
+            endpoint.scheme == "https" || (endpoint.scheme == "http" && endpoint.host == "127.0.0.1"), uploads.count < 8
+        else { return }
         var request = URLRequest(url: endpoint.appending(path: "events"), timeoutInterval: 5)
         request.httpMethod = "POST"
         request.httpShouldHandleCookies = false
@@ -172,8 +191,12 @@ private final class SkinProgress: NSObject, URLSessionDownloadDelegate {
         request.setValue("LongRun", forHTTPHeaderField: "User-Agent")
         request.httpBody = try? JSONEncoder().encode(payload)
         let id = UUID()
-        let task = Self.reporting.dataTask(with: request) { [weak self] _, _, _ in
-            Task { @MainActor in self?.uploads[id] = nil }
+        let task = Self.reporting.dataTask(with: request) { [weak self] _, response, error in
+            let accepted = error == nil && (response as? HTTPURLResponse)?.statusCode == 200
+            Task { @MainActor in
+                guard let self, self.uploads.removeValue(forKey: id) != nil else { return }
+                if accepted, let receipt { self.installationHistory.confirm(receipt) }
+            }
         }
         uploads[id] = task
         task.resume()

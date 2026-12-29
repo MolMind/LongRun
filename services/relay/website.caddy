@@ -1,0 +1,31 @@
+import Caddyfile
+
+# Serve a local copy during a Relay outage without rewriting Range or error status codes.
+http://:8769 {
+	bind 127.0.0.1
+	handle_path /LongRun/* {
+		root * /srv/website
+		file_server
+	}
+}
+
+{$LONGRUN_WEBSITE_DOMAIN} {
+	redir /LongRun /LongRun/ 308
+	@longrunDMG path_regexp longrunDMG ^/LongRun/LongRun-[0-9]+[.][0-9]+[.][0-9]+[.]dmg$
+	handle @longrunDMG {
+		reverse_proxy relay:8766 {
+			header_up -Authorization
+			@unavailable status 404 5xx
+			handle_response @unavailable {
+				reverse_proxy 127.0.0.1:8769
+			}
+		}
+	}
+	handle_path /LongRun/* {
+		root * /srv/website
+		file_server
+	}
+	handle_errors 502 503 504 {
+		reverse_proxy 127.0.0.1:8769
+	}
+}

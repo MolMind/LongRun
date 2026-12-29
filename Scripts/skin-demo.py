@@ -54,6 +54,7 @@ async def demo(directory, check):
                     "-swift-version",
                     "6",
                     "Sources/LongRun/SkinLibrary.swift",
+                    "Sources/LongRun/InstallationMetrics.swift",
                     "Sources/LongRun/SkinTheme.swift",
                     "Scripts/CheckSkins.swift",
                     "-o",

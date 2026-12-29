@@ -45,7 +45,7 @@ extension PanelModel {
         let epoch = connectionEpoch
         let mainEndpoint = endpoint == nil ? Desktop.mainEndpoint() : nil
         var transferring = false
-        guard !demo, let binding = journal.state.guards[id], !binding.isMonitor, binding.accountID == source.id,
+        guard !demo, rotatingPool == nil, let binding = journal.state.guards[id], !binding.isMonitor, binding.accountID == source.id,
               endpoint != nil || mainEndpoint != nil,
               (binding.environment == .daily) == (endpoint == nil),
               let reading = source.current(at: Date()), reading.lowForGuard,
@@ -90,9 +90,11 @@ extension PanelModel {
             note("额度 ≤ 2%，" + reason + "。")
             return false
         }
+        rotatingPool = id
+        defer { rotatingPool = nil }
         rotationChecks[id] = reading.checked
         note("额度 ≤ 2%，正在核对同池备用账号")
-        var interrupting = false
+        var interruptRequested = false
         do {
             guard let next = try await verifiedGuardCandidates(in: id, replacing: source.id, manualRecovery: manualRecovery).first else {
                 note("额度 ≤ 2%，同池暂无可用且额度超过 2% 的空闲账号。")
@@ -117,27 +119,34 @@ extension PanelModel {
             func stopSource() async throws {
                 try validate()
                 _ = try journal.state.checkRotationClaims(pending, binding: binding)
-                note("正在停止当前回合并切换至 " + next.displayName)
+                note("正在核对会话，准备切换至 " + next.displayName)
                 draft = Desktop.captureDraft(endpoint: endpoint ?? mainEndpoint, threads: targets.map(\.thread))
-                retainDraft(draft)
-                func markAttempt() {
-                    interrupting = true
+                func markInterrupt() {
+                    if !interruptRequested { retainDraft(draft) }
+                    interruptRequested = true
                     rotationChecks[id] = .distantFuture
                 }
                 try await accounts.stopForRotation(events, source: source, endpoint: endpoint,
-                                                   beforeInterrupt: markAttempt, validate: validate)
+                                                   beforeInterrupt: markInterrupt, validate: validate)
                 try validate()
-                markAttempt()
+            }
+            // A terminal quota failure needs no interrupt. Keep read-only
+            // failures retryable until the window is actually about to close.
+            func confirmClose() throws {
+                try validate()
+                if !interruptRequested { retainDraft(draft) }
+                rotationChecks[id] = .distantFuture
                 transferring = true
             }
             let destination: Endpoint
             if let endpoint {
                 destination = try await accounts.openInstance(next, poolID: id, environment: pool.environmentID,
                     background: true, managed: true, replacing: (source.id, endpoint), expectedSource: source,
-                    beforeClose: stopSource, validate: validate)
+                    beforeClose: stopSource, confirmIdle: confirmClose, validate: validate)
             } else {
                 try await accounts.switchMain(to: next, controlled: true, expected: mainEndpoint,
-                    expectedSource: source, beforeClose: stopSource, validate: validate)
+                    expectedSource: source, rotation: events, beforeClose: stopSource,
+                    confirmIdle: confirmClose, validate: validate)
                 guard let current = Desktop.mainEndpoint() else { throw CodexIssue.mainControl }
                 destination = current
             }
@@ -145,11 +154,11 @@ extension PanelModel {
                                      targets: migration, pending: pending, draft: draft, manual: manualRecovery)
             return true
         } catch {
-            if interrupting {
-                note("未确认全部任务已继续，请核对窗口和输入队列，避免重复发送。")
+            if interruptRequested || transferring {
+                note(CodexIssue.mainInterrupted.message)
                 notify(.uncertain, event: "rotation-uncertain-\(rotationChecks[id]?.timeIntervalSince1970 ?? 0)")
             } else {
-                note("额度 ≤ 2%，请检查备用账号、会话和输入队列，未中断任务。")
+                note("额度 ≤ 2%，未能完成切换前检查，未中断任务。请核对备用账号、会话和输入队列后重试。")
                 notify(.exhausted, event: "rotation-failed-\(pending.map { $0.turn }.sorted().joined(separator: ","))")
             }
             return false

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import distribution
 from releases import Conflict, Releases
 from datetime import datetime, timezone, timedelta
 import asyncio
@@ -141,6 +142,7 @@ class Skins:
         self.root.mkdir(parents=True, exist_ok=True)
         self.key = key
         self.token = token
+        self.downloads = os.getenv("LONGRUN_DOWNLOAD_DIR")
         self.agent_tokens = {scope: os.getenv("LONGRUN_AGENT_" + scope.upper()) for scope in ("skins", "releases")}
         self.releases = Releases(os.environ["LONGRUN_RELEASE_DIR"]) if os.getenv("LONGRUN_RELEASE_DIR") else None
         self.lock = threading.Lock()
@@ -240,30 +242,22 @@ class Skins:
         atomic(self.state, encode(updated))
         self.records = updated
 
-    def metrics(self, body=None):
+    def metrics(self, body=None, query=""):
         today = datetime.now(timezone.utc).date()
         event = None
         if body is not None:
             row = json.loads(body)
             require(isinstance(row, dict))
             event = row["event"]
-            require(
-                event
-                in ("launch", "install", "update", "preview", "apply", "play", "remove")
-            )
-            require(
-                set(row)
-                == (
-                    {"event", "app"}
-                    if event == "launch"
-                    else {"event", "app", "skin", "version"}
-                )
-            )
-            require(re.fullmatch(r"dev|[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,5}", row["app"]))
+            require(event in ("launch", "install", "update", "preview", "apply", "play", "remove", "app_install"))
+            require(re.fullmatch(r"dev|" + distribution.VERSION, row["app"]))
             skin, version = row.get("skin", ""), row.get("version", 0)
-            if event != "launch":
+            if event == "launch":
+                require(set(row) == {"event", "app"})
+            elif event != "app_install":
                 require(
-                    skin in self.records
+                    set(row) == {"event", "app", "skin", "version"}
+                    and skin in self.records
                     and type(version) is int
                     and 1 <= version <= len(self.records[skin]["versions"])
                 )
@@ -277,6 +271,10 @@ class Skins:
                     "DELETE FROM counts WHERE day < ?",
                     ((today - timedelta(days=89)).isoformat(),),
                 )
+                distribution.prepare(db, today)
+                if event == "app_install":
+                    distribution.installed(db, today, row)
+                    return {"ok": True}
                 if event:
                     db.execute(
                         """INSERT INTO counts VALUES(?,?,?,?,?,1)
@@ -285,23 +283,18 @@ class Skins:
                     )
                     return {"ok": True}
                 db.row_factory = sqlite3.Row
-                return {
-                    "rows": [
-                        dict(r)
-                        for r in db.execute(
-                            "SELECT * FROM counts ORDER BY day DESC,total DESC"
-                        )
-                    ]
-                }
+                result = distribution.report(db, query)
+                result["downloadsEnabled"] = bool(self.downloads and Path(self.downloads).is_dir())
+                return result
         finally:
             db.close()
 
-    def request(self, method, path, admin, body):
+    def request(self, method, path, admin, body, query=""):
         with self.lock:
             if path == "/events" and method == "POST":
                 return "application/json", encode(self.metrics(body))
             if admin and path == "/metrics" and method == "GET":
-                return "application/json", encode(self.metrics())
+                return "application/json", encode(self.metrics(query=query))
             live = [
                 r["versions"][r["live"] - 1] for r in self.records.values() if r["live"]
             ]
@@ -333,7 +326,7 @@ class Skins:
                     )
             raise FileNotFoundError
 
-    async def handle(self, method, path, fields, length, reader, writer):
+    async def handle(self, method, path, fields, length, reader, writer, query=""):
         admin = bool(
             self.token
             and secrets.compare_digest(
@@ -381,7 +374,7 @@ class Skins:
                 )
                 body = await asyncio.wait_for(reader.readexactly(length), 30)
                 mime, data = await asyncio.to_thread(
-                    self.request, method, path, admin, body
+                    self.request, method, path, admin, body, query
                 )
         except Conflict as error:
             status, data = "409 Conflict", encode({"error": str(error)})

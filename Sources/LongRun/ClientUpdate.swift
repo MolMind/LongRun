@@ -114,7 +114,14 @@ private final class UpdateDownload: NSObject, URLSessionDownloadDelegate, Sendab
     private var archive: URL?
     private var policy: ClientRelease?
     private static let policyKey = "LongRun.signedUpdatePolicy.v1"
+    private static let installedKey = "LongRun.installedByUpdater.v1"
     var showRequired: (() -> Void)?
+
+    func consumeUpdateMarker() -> Bool {
+        let saved = UserDefaults.standard.integer(forKey: Self.installedKey)
+        UserDefaults.standard.removeObject(forKey: Self.installedKey)
+        return enabled && build == saved
+    }
 
     init(enabled: Bool) {
         build = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
@@ -219,6 +226,7 @@ private final class UpdateDownload: NSObject, URLSessionDownloadDelegate, Sendab
         Task {
             do {
                 try await Task.detached { try UpdateInstaller.install(archive, release: release, replacing: app, restart: restart) }.value
+                UserDefaults.standard.set(release.build, forKey: Self.installedKey)
                 discardArchive()
                 replaced = true
                 if restart { NSApp.terminate(nil) } else { NSApp.reply(toApplicationShouldTerminate: true) }

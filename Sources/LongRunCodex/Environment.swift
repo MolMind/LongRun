@@ -22,7 +22,7 @@ package enum CodexIssue: Error, Equatable {
         case .mainWindow: "无法唯一识别默认数据目录的 Codex 主窗口，请检查是否启动了多个主窗口。"
         case .mainControl: "当前主窗口没有实时控制连接，可监控额度。启用自动续跑需要重开主窗口。"
         case .mainChanged: "会话状态已变化，或有待处理的审批、输入或其他任务。请刷新会话后重试。"
-        case .mainInterrupted: "已中断部分或全部所选任务，未确认全部继续。请检查主窗口的登录和会话状态，避免重复发送。"
+        case .mainInterrupted: "上次切换结果尚未确认，已暂停自动续跑。请核对原窗口的账号、会话和输入队列，避免重复发送。"
         case .ownership: "无法确认窗口归属，未操作该窗口。"
         case .incompatible: "无法核对当前客户端提供的信息。"
         case .disconnected: "与独立服务的连接已断开。"

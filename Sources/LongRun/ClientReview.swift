@@ -137,6 +137,11 @@ extension PanelReview {
             target: local, turn: "one", activity: .running, time: time), created: time - 500)],
             account: replacement, instance: nil, main: main)
         guard model.journal.state.records[local.id]?.poolID == pool.id else { throw Failure("main discovery") }
+        model.rotatingPool = pool.id
+        model.recoverGuard(pool.id)
+        guard model.busy == nil, model.operation == nil, model.mainGuard == main, model.rotatingPool == pool.id
+        else { throw Failure("manual recovery interrupted an automatic account switch") }
+        model.rotatingPool = nil
         model.revokeCodex(pool.id)
         guard model.mainGuard == nil, model.journal.state.records[local.id] == nil else { throw Failure("main revocation") }
         model.home()

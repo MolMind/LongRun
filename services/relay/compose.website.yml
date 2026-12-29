@@ -1,0 +1,14 @@
+# Optional override for hosting the public site and tracking its DMG downloads.
+services:
+  relay:
+    environment:
+      LONGRUN_DOWNLOAD_DIR: /srv/website
+    volumes:
+      - ${LONGRUN_WEBSITE_DIR:-../../website}:/srv/website:ro
+  caddy:
+    command: ["caddy", "run", "--config", "/etc/caddy/website.caddy", "--adapter", "caddyfile"]
+    environment:
+      LONGRUN_WEBSITE_DOMAIN: ${LONGRUN_WEBSITE_DOMAIN:?Set the public website domain}
+    volumes:
+      - ./website.caddy:/etc/caddy/website.caddy:ro
+      - ${LONGRUN_WEBSITE_DIR:-../../website}:/srv/website:ro

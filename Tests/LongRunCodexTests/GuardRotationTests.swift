@@ -36,11 +36,12 @@ import LongRunCore
 }
 
 @MainActor struct GuardRotationTests {
-    enum Window: CaseIterable, Sendable { case main, legacy, stable }
+    enum Window: CaseIterable, Sendable { case main, mainQuota, legacy, stable }
 
     @Test(.serialized, .enabled(if: ProcessInfo.processInfo.environment["LONGRUN_TEST_CODEX"] == "1"), arguments: Window.allCases)
     func liveRotation(window: Window) async throws {
-        let main = window == .main
+        let exhausted = window == .mainQuota
+        let main = window == .main || exhausted
         let pool = ResourcePool(name: "test")
         var original: Backend?
         try await FakeProvider.withThread(guardIndex: pool.environmentID, stableInstance: window == .stable, onBackend: { original = $0 }) { service, env, owner, monitor, id in
@@ -53,27 +54,35 @@ import LongRunCore
                     .init(id: "weekly", minutes: 10080, remaining: quota, reset: nil)], allowed: true))
                 return p
             }
-            let a = profile(env, "A", 1.5)
+            let a = profile(env, "A", exhausted ? 0 : 1.5)
             let b = profile(other, "B", 85)
             let environment: Target.Environment = main ? .daily : .isolated(env.id)
             let source = RotationLink(monitor, user: "A")
             defer { source.close() }
-            service.failFirst = false
-            service.hold = 1
+            service.failFirst = exhausted
+            service.hold = exhausted ? nil : 1
+            var failed = false
+            owner.observeEvidence = {
+                if case .terminal(_, _, "failed", true) = $0 { failed = true }
+            }
             defer { service.hold = nil }
             let result = try await owner.request("turn/start", ["threadId": id, "input": [["type":"text","text":"test"]]])
             let turn = try #require((result["turn"] as? JSON)?["id"] as? String)
-            for _ in 0..<100 where service.posts == 0 { try await Task.sleep(for: .milliseconds(30)) }
-            let events = try await source.observeThreads(a, environment: environment, host: "host", launch: .distantPast,
+            for _ in 0..<200 where service.posts == 0 || (exhausted && !failed) {
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            let host = main ? PrivateFiles.fingerprint("local", a.owner) : "host"
+            let events = try await source.observeThreads(a, environment: environment, host: host, launch: .distantPast,
                 receipts: [:], usage: nil, tracked: [], requireIdleQueues: false).map(\.observation)
             let event = try #require(events.first)
-            try #require(event.turn == turn && event.activity == .running)
+            let expected: Activity = exhausted ? .exhausted(willRetry: false, terminal: true) : .running
+            try #require(event.turn == turn && event.activity == expected)
             var state = WatchState()
             try state.bindCodex(pool: pool.id, environmentID: pool.environmentID, environment: environment,
-                                host: "host", account: a.account, accountID: a.id, at: Date())
+                                host: host, account: a.account, accountID: a.id, at: Date())
             try state.attach(event.target, to: pool.id, at: Date())
             state.records[event.target.id]?.observe(event)
-            try #require(state.canRotate(pool: pool, account: a, host: "host", observed: events, at: Date()))
+            try #require(state.canRotate(pool: pool, account: a, host: host, observed: events, at: Date()))
             let probe = try await Backend(other, installation: Installation.checked(), standby: true, guardIndex: pool.environmentID)
             do {
                 let reader = try CodexConnection(standby: probe)
@@ -83,7 +92,11 @@ import LongRunCore
                 try #require((response["thread"] as? JSON)?["id"] as? String == id)
             } catch { await probe.stop(); throw error }
             await probe.stop()
-            try await source.stopForRotation(events, source: a, validate: {})
+            var interrupted = false
+            try await source.stopForRotation(events, source: a, beforeInterrupt: { interrupted = true }, validate: {})
+            #expect(interrupted == !exhausted)
+            if main { try await source.verifyMainBeforeClose(rotation: events, source: a) }
+            try state.claimRotation(events, binding: #require(state.guards[pool.id]))
             service.hold = nil
             if window != .legacy {
                 let first = try #require(original)
@@ -114,7 +127,7 @@ import LongRunCore
                 let rows = try #require(page["data"] as? [JSON])
                 try #require(rows.count == 2)
                 #expect(rows[1]["id"] as? String == turn)
-                #expect(rows[1]["status"] as? String == "interrupted")
+                #expect(rows[1]["status"] as? String == (exhausted ? "failed" : "interrupted"))
                 #expect(rows[0]["id"] as? String != turn)
                 let items = try #require(rows[0]["items"] as? [JSON])
                 #expect(!items.contains { $0["type"] as? String == "userMessage" })

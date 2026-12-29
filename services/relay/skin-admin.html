@@ -23,11 +23,26 @@ label{display:block;flex:1;min-width:0}#poster{width:100%;max-height:290px;objec
 footer{position:sticky;bottom:0;background:#f4f4f1f5;min-height:52px}#notice{margin:auto} [hidden]{display:none!important}
 @media(max-width:880px){main{display:block}aside,nav{width:100%;max-width:none}aside button{width:auto}nav{max-height:300px;overflow:auto;margin-bottom:14px}nav img{width:76px}}
 #metrics{padding:clamp(14px,2vw,30px);background:white;border-radius:20px;min-width:0;flex:1}
+body:has(#metrics:not([hidden])) footer{position:static}
 #metrics .row{flex-wrap:wrap}#metrics input,#metrics select,#metrics button{background:#f4f5f3}
 #metrics label{display:grid;gap:4px;min-width:135px}
-#totals{display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:8px;margin:22px 0}
+#totals{display:grid;grid-template-columns:repeat(auto-fit,minmax(116px,1fr));gap:8px;margin:12px 0 22px}
 #totals div{background:#f6f7f5;border-radius:14px;padding:14px}
 #totals strong{display:block;font-size:24px}
+#metrics h3{margin:24px 0 10px;font-size:16px}
+#metrics h1{margin:0}#query{margin:18px 0 10px}
+#delivery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:12px}
+#delivery section{border:1px solid #e6e9e4;border-radius:16px;padding:15px 17px;min-width:0}
+#delivery section:first-child{background:#f0f7f2;color:#205839;border-color:#dfede4}
+#delivery h4{margin:0 0 10px;font-size:15px}
+#delivery dl{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:0}
+#delivery dt{font-size:12px;color:#616b64}
+#delivery dd{font:600 clamp(22px,2.3vw,30px)/1.35 system-ui;font-variant-numeric:tabular-nums;margin:2px 0 0;overflow-wrap:anywhere}
+#deliveryInfo{margin:9px 0 0}#deliveryInfo summary{font-size:13px;color:#456350;cursor:pointer;width:fit-content}
+#deliveryInfo p{max-width:72em;margin:6px 0;color:#636d66;font-size:13px}
+#sources{color:#636d66;font-size:13px;margin:8px 0 0}
+#rangeError,#deliveryStatus{color:#88541e;font-size:13px}
+#daily td:nth-last-child(-n+2){font-variant-numeric:tabular-nums}
 #rank .row{margin:10px 0}#rank span{width:10em;overflow-wrap:anywhere}
 #rank progress{accent-color:#48725d;flex:1;min-width:40px}
 #metrics table{width:100%;white-space:nowrap;text-align:left;border-spacing:10px}
@@ -59,15 +74,28 @@ footer{position:sticky;bottom:0;background:#f4f4f1f5;min-height:52px}#notice{mar
 </article>
 <section id="metrics" hidden>
 <div class="row"><h1 class="grow">数据统计</h1><button id="reload">刷新</button><button id="export">导出 CSV</button></div>
-<p><small>仅含自愿分享的事件次数，按 UTC 日期汇总，最多显示 90 天。重复操作会重复计数。</small></p>
 <div class="row" id="query">
-<label>开始日期<input type="date" id="from"></label><label>结束日期<input type="date" id="to"></label>
+<label>开始日期 · UTC<input type="date" id="from"></label><label>结束日期 · UTC<input type="date" id="to"></label>
 <label>事件<select id="kind"></select></label><label>客户端版本<select id="build"></select></label>
 </div>
-<div id="totals"></div>
-<h3>皮肤排行</h3><div id="rank"></div>
+<small>最近 90 天可查。去重按所选日期和版本重新计算。</small>
+<p id="rangeError" role="alert" hidden></p>
+<section id="acquisition">
+<h3>下载与安装</h3>
+<div id="delivery"></div>
+<p id="deliveryStatus" hidden>官网安装包目录未接入，暂时只能查看已有的下载记录。</p>
+<p id="sources"></p>
+<details id="deliveryInfo">
+<summary>统计口径</summary>
+<p>官网下载按服务器完整发送一份 DMG 计数，续传合并计算，按浏览器随机编号去重。下载完成不代表已经安装。隐私偏好、清除 Cookie 和更换浏览器会影响统计。</p>
+<p>安装按应用复制到「应用程序」后首次启动并成功上报计数，按本机用户的随机编号去重。重开同一份应用不重复计数。仅将 macOS 能识别为官网来源的安装计入官网，其他渠道和来源不明的安装只计入全部来源。</p>
+</details>
+</section>
+<section id="usage"><h3>启动与皮肤操作</h3><div id="totals"></div>
+<div id="ranking"><h3>皮肤排行</h3><div id="rank"></div></div></section>
 <h3>每日明细</h3>
-<div style="overflow:auto;max-height:420px"><table><thead><tr><th>日期</th><th>事件</th><th>客户端</th><th>皮肤</th><th>皮肤版本</th><th>次数</th></tr></thead><tbody id="daily"></tbody></table></div>
+<div style="overflow:auto;max-height:420px"><table><thead><tr><th>日期</th><th>事件</th><th>客户端</th><th>皮肤</th><th>皮肤版本</th><th>次数</th><th>当日去重</th></tr></thead><tbody id="daily"></tbody></table></div>
+<small id="noRows" hidden>所选范围内暂无记录。</small>
 </section>
 <section id="releases" hidden>
 <div class="row"><h1 class="grow">版本管理</h1><button id="syncRelease">刷新状态</button></div>
@@ -194,8 +222,10 @@ function load(){run(async()=>{
 })}
 $('#refresh').onclick=load
 $('#login').onsubmit=e=>{e.preventDefault();token=$('#token').value.trim();$('#token').value='';load()}
-const names={launch:'启动 LongRun',install:'安装',update:'更新',preview:'预览',apply:'应用',play:'启动播放',remove:'卸载'}
-let rows=[],filtered=[]
+const acquisitions={download:'官网下载',site_install:'官网安装',other_install:'其他渠道安装',unknown_install:'来源不明安装'}
+const usageNames={launch:'启动 LongRun',install:'安装皮肤',update:'更新皮肤',preview:'预览皮肤',apply:'应用皮肤',play:'启动播放',remove:'卸载皮肤'}
+const names={...acquisitions,...usageNames}
+let rows=[],filtered=[],distribution={},summaryRows=[],downloadsEnabled=false
 function showStats(show){
   $('#releases').hidden=true
   $('#versions').classList.remove('selected')
@@ -206,39 +236,86 @@ function showStats(show){
   if(show)$('#filters .selected')?.classList.remove('selected')
 }
 const iso=age=>new Date(Date.now()-age*86400000).toISOString().slice(0,10)
+for(const input of [$('#from'),$('#to')]){input.min=iso(89);input.max=iso(0)}
 $('#from').value=iso(6)
 $('#to').value=iso(0)
 $('#kind').add(new Option('全部',''))
 for(const [k,text] of Object.entries(names))$('#kind').add(new Option(text,k))
 function loadStats(){run(async()=>{
-  rows=(await api('metrics')).rows
-  const versions=[...new Set(rows.map(r=>r.app))],previous=$('#build').value
+  const start=$('#from'),end=$('#to'),previous=$('#build').value
+  const invalid=(start.value&&end.value&&start.value>end.value)?'开始日期不能晚于结束日期':
+    (!start.validity.valid||!end.validity.valid)?'请选择最近 90 天内的日期':''
+  $('#rangeError').textContent=invalid
+  $('#rangeError').hidden=!invalid
+  $('#export').disabled=true
+  rows=[];distribution={};renderStats()
+  if(invalid)return invalid
+  const params=new URLSearchParams()
+  for(const [key,value] of [['from',start.value],['to',end.value],['app',previous]])if(value)params.set(key,value)
+  const result=await api('metrics'+(params.size?'?'+params:''))
+  rows=result.rows
+  distribution=result.distribution||{}
+  downloadsEnabled=result.downloadsEnabled===true
+  const versions=[...new Set([...(result.apps||rows.map(r=>r.app)),...(previous?[previous]:[])])]
+  versions.sort((a,b)=>b.localeCompare(a,'en',{numeric:true}))
   $('#build').replaceChildren(new Option('全部',''),...versions.map(v=>new Option(v,v)))
-  if(versions.includes(previous))$('#build').value=previous
+  $('#build').value=previous
   showStats(true)
   renderStats()
+  return '统计已刷新'
 })}
 function fields(r){
   const name=state.records[r.skin]?.versions[r.version-1]?.name
-  return [r.day,names[r.event],r.app,name||r.skin||'—',r.version||'—',r.total]
+  return [r.day,names[r.event],r.app,name||r.skin||'—',r.version||'—',r.total,r.unique??'—']
+}
+function renderDistribution(event){
+  const single=Object.hasOwn(acquisitions,event)
+  $('#acquisition').hidden=Boolean(event)&&!single
+  $('#usage').hidden=single
+  $('#ranking').hidden=event==='launch'
+  $('#delivery').replaceChildren()
+  $('#deliveryStatus').hidden=downloadsEnabled||(single&&event!=='download')
+  $('#sources').hidden=single
+  summaryRows=[]
+  if($('#acquisition').hidden)return
+  const shown=single?[event]:['download','site_install','all_installs']
+  for(const k of shown){
+    const title=k==='all_installs'?'全部来源安装':names[k]
+    const section=document.createElement('section'),h=document.createElement('h4'),dl=document.createElement('dl')
+    h.textContent=title
+    const empty=k==='download'&&!downloadsEnabled?'—':0
+    const value=distribution[k]||{total:empty,unique:empty}
+    for(const [label,num] of [['次数',value.total],[k==='download'?'去重浏览器':'去重客户端',value.unique]]){
+      const group=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd')
+      dt.textContent=label;dd.textContent=num.toLocaleString()
+      group.append(dt,dd);dl.append(group)
+    }
+    section.append(h,dl);$('#delivery').append(section)
+    summaryRows.push([title,$('#build').value||'全部','—','—',value.total,value.unique])
+  }
+  $('#sources').textContent=['other_install','unknown_install'].map(k=>{
+    const value=distribution[k]||{total:0,unique:0}
+    return names[k]+' '+value.total.toLocaleString()+' 次，去重 '+value.unique.toLocaleString()
+  }).join('　·　')
 }
 function renderStats(){
-  const from=$('#from').value,to=$('#to').value,event=$('#kind').value,build=$('#build').value
-  filtered=rows.filter(r=>(!from||r.day>=from)&&(!to||r.day<=to)&&(!event||event===r.event)&&(!build||build===r.app))
+  const event=$('#kind').value
+  filtered=rows.filter(r=>!event||event===r.event)
+  renderDistribution(event)
   const totals={},rank=new Map()
   for(const r of filtered){
     totals[r.event]=(totals[r.event]||0)+r.total
     if(r.skin)rank.set(r.skin,(rank.get(r.skin)||0)+r.total)
   }
   $('#totals').replaceChildren()
-  for(const [k,name] of Object.entries(names)){
+  for(const [k,name] of Object.entries(usageNames)){
     if(event&&event!==k)continue
     const box=document.createElement('div'),value=document.createElement('strong')
     value.textContent=(totals[k]||0).toLocaleString()
     box.append(name,value);$('#totals').append(box)
   }
   const sorted=[...rank].sort((a,b)=>b[1]-a[1])
-  $('#rank').textContent=sorted.length?'':from&&to&&from>to?'开始日期不能晚于结束日期':'暂无皮肤事件'
+  $('#rank').textContent=sorted.length?'':'暂无皮肤事件'
   for(const [key,count] of sorted.slice(0,10)){
     const line=document.createElement('div'),label=document.createElement('span'),bar=document.createElement('progress')
     line.className='row';label.textContent=state.records[key]?.versions.at(-1)?.name||key
@@ -250,12 +327,16 @@ function renderStats(){
     for(const value of fields(r))tr.insertCell().textContent=value
   }
   $('#export').disabled=!filtered.length
+  $('#noRows').hidden=Boolean(filtered.length)
 }
-$('#query').onchange=renderStats
+$('#kind').onchange=renderStats
+for(const el of [$('#from'),$('#to'),$('#build')])el.onchange=loadStats
 $('#stats').onclick=$('#reload').onclick=loadStats
 $('#export').onclick=()=>{
   const cell=x=>{const t=String(x);return '"'+(/^[\s=+@-]/.test(t)?"'":"")+t.replaceAll('"','""')+'"'}
-  const csv=[['日期 UTC','事件','客户端','皮肤','皮肤版本','次数'],...filtered.map(fields)]
+  const range=($('#from').value||iso(89))+' ~ '+($('#to').value||iso(0))
+  const csv=[['范围','日期 UTC','事件','客户端','皮肤','皮肤版本','次数','去重次数'],
+    ...summaryRows.map(r=>['区间汇总',range,...r]),...filtered.map(r=>['每日明细',...fields(r)])]
     .map(row=>row.map(cell).join(',')).join('\r\n')
   const a=document.createElement('a')
   a.href=URL.createObjectURL(new Blob(['\uFEFF',csv],{type:'text/csv;charset=utf-8'}))

@@ -1,6 +1,57 @@
 import Foundation
 
 @main struct CheckSkins {
+    private static func checkInstallHistory(root: URL) throws {
+        let version = "0.2.62"
+        let official = URL(string: "https://molmind.cn/LongRun/LongRun-0.2.62.dmg?ignored=1")!
+        let page = URL(string: "https://molmind.cn/LongRun/zh.html")!
+        let other = URL(string: "https://github.com/MolMind/LongRun/releases/")!
+        precondition(InstalledCopy.classify(data: official, origin: other, version: version) == .website)
+        precondition(InstalledCopy.classify(data: other, origin: page, version: version) == .other)
+        precondition(InstalledCopy.classify(data: nil, origin: page, version: version) == .website)
+        precondition(InstalledCopy.classify(data: nil, origin: nil, version: version) == .unknown)
+        precondition(InstalledCopy.classify(data: official, origin: nil, version: "0.2.99") == .other)
+        let app = root.appending(path: "Applications/LongRun.app")
+        let exe = app.appending(path: "test")
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        try Data("copy".utf8).write(to: exe)
+        let metadata = try PropertyListEncoder().encode([official.absoluteString, page.absoluteString])
+        let status = metadata.withUnsafeBytes {
+            setxattr(app.path, "com.apple.metadata:kMDItemWhereFroms", $0.baseAddress, $0.count, 0, 0)
+        }
+        precondition(status == 0)
+        let original = InstalledCopy.inspect(app: app, executable: exe, version: version)!
+        precondition(original.source == .website)
+        precondition(InstalledCopy.inspect(app: app, executable: exe, version: version)?.marker == original.marker)
+        precondition(InstalledCopy.inspect(app: root.appending(path: "Test.app"), executable: exe, version: version) == nil)
+        try Data("copy".utf8).write(to: exe, options: .atomic)
+        let replaced = InstalledCopy.inspect(app: app, executable: exe, version: version)!
+        precondition(original.marker != replaced.marker)
+        let now = Date()
+        var state = InstallationHistory()
+        let report = state.observe(original, sharing: true, automatic: false, now: now)!
+        let wire = try JSONSerialization.jsonObject(with: JSONEncoder().encode(report)) as! [String: Any]
+        precondition(Set(wire.keys) == ["event", "app", "source", "client", "receipt"])
+        precondition(state.observe(original, sharing: true, automatic: false)?.receipt == report.receipt)
+        state.confirm(report.receipt)
+        precondition(state.observe(original, sharing: true, automatic: false) == nil)
+        let new = state.observe(replaced, sharing: true, automatic: false)!
+        precondition(report.client == new.client && report.receipt != new.receipt)
+        state.confirm(report.receipt)
+        precondition(state.observe(replaced, sharing: true, automatic: false)?.receipt == new.receipt)
+        state.stopSharing()
+        precondition(state.observe(replaced, sharing: true, automatic: false) == nil)
+        let fresh = InstalledCopy(marker: "new", version: version, source: .website)
+        let freshReport = state.observe(fresh, sharing: true, automatic: false)!
+        precondition(freshReport.client != new.client)
+        let later = now.addingTimeInterval(91 * 86400)
+        precondition(state.observe(fresh, sharing: true, automatic: false, now: later) == nil)
+        let updated = InstalledCopy(marker: "update", version: "0.2.63", source: .unknown)
+        precondition(state.observe(updated, sharing: true, automatic: true) == nil)
+        precondition(state.observe(updated, sharing: true, automatic: false) == nil)
+        print("PASS source attribution, installed copy, retries, reinstallation, sharing reset and automatic updates")
+    }
+
     @MainActor static func main() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let path = env["LONGRUN_DEMO_SKIN_DIR"], env["LONGRUN_DEMO_SKIN_PUBLIC_KEY"] != nil,
@@ -8,12 +59,15 @@ import Foundation
         else { exit(1) }
         let root = URL(fileURLWithPath: path)
         guard env["CFFIXED_USER_HOME"] == path else { exit(1) }
-        func count() async throws -> Int {
+        try checkInstallHistory(root: root)
+        func metrics() async throws -> [[String: Any]] {
             var request = URLRequest(url: URL(string: env["LONGRUN_SKIN_URL"]!)!.appending(path: "metrics"))
             request.setValue("Bearer " + env["LONGRUN_TEST_SKIN_ADMIN"]!, forHTTPHeaderField: "Authorization")
             let (data, _) = try await URLSession.shared.data(for: request)
-            let rows = (try JSONSerialization.jsonObject(with: data) as! [String: Any])["rows"] as! [[String: Any]]
-            return rows.reduce(0) { $0 + ($1["total"] as! Int) }
+            return (try JSONSerialization.jsonObject(with: data) as! [String: Any])["rows"] as! [[String: Any]]
+        }
+        func count() async throws -> Int {
+            try await metrics().reduce(0) { $0 + ($1["total"] as! Int) }
         }
         let reporter = SkinLibrary(demo: false)
         precondition(reporter.sharesUsage)
@@ -22,6 +76,25 @@ import Foundation
             if try await count() > 0 { break }
             try await Task.sleep(for: .milliseconds(40))
         }
+        let firstApp = InstalledCopy(marker: "first", version: "0.2.62", source: .website)
+        let replacement = InstalledCopy(marker: "second", version: "0.2.62", source: .website)
+        reporter.recordInstallation(firstApp, automatic: false)
+        reporter.recordInstallation(firstApp, automatic: false)
+        reporter.recordInstallation(replacement, automatic: false)
+        for _ in 0..<60 {
+            if try await count() >= 3 { break }
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        let stats = try await metrics()
+        let installs = stats.first { $0["event"] as? String == "site_install" }
+        precondition(installs?["total"] as? Int == 2 && installs?["unique"] as? Int == 1)
+        let restarted = SkinLibrary(demo: false)
+        restarted.recordInstallation(replacement, automatic: false)
+        reporter.setSharing(false)
+        let disabled = InstalledCopy(marker: "disabled", version: "0.2.62", source: .website)
+        reporter.recordInstallation(disabled, automatic: false)
+        reporter.setSharing(true)
+        reporter.recordInstallation(disabled, automatic: false)
         reporter.setSharing(false)
         reporter.record(.launch)
         precondition(!SkinLibrary(demo: false).sharesUsage)
@@ -29,6 +102,7 @@ import Foundation
         precondition(!library.sharesUsage)
         library.setSharing(true)
         library.record(.launch)
+        library.recordInstallation(firstApp, automatic: false)
         await library.refresh()
         precondition(Set(library.catalog.map(\.template)) == Set(SkinTheme.allCases) && library.installed.isEmpty)
         let movies = library.catalog.filter { $0.template == .video }
@@ -108,7 +182,7 @@ import Foundation
         for item in offline.catalog { try offline.remove(item.id) }
         precondition(SkinLibrary(demo: true).installed.isEmpty)
         let sent = try await count()
-        precondition(sent == 1)
+        precondition(sent == 3)
         print("PASS default usage reporting, persisted opt-out and demo isolation")
         print(
             "PASS signature, cancellation, damaged download, \(offline.catalog.count) installs, failed and successful updates, offline reload and uninstall"

@@ -194,9 +194,9 @@ struct GuardCodexCard: View {
                         .disabled(model.busy != nil).longTip("重开 Codex 并连接守护服务")
                         .accessibilityIdentifier("guard.codex.enable")
                 } else if status == .disconnected || model.rotationNotes[pool.id] != nil || harnessProfile?.current(at: model.now)?.lowForGuard == true {
-                    Button("恢复") { model.recoverGuard(pool.id) }
+                    Button(model.rotatingPool == pool.id ? "切换中" : "恢复") { model.recoverGuard(pool.id) }
                         .buttonStyle(.plain).font(.label(12)).foregroundStyle(Color.brand)
-                        .disabled(model.busy != nil).longTip("重新检查额度并恢复守护")
+                        .disabled(model.busy != nil || model.rotatingPool != nil).longTip("重新检查额度并恢复守护")
                         .accessibilityIdentifier("guard.codex.recover")
                 }
             }

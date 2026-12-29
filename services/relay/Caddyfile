@@ -1,5 +1,7 @@
 {$LONGRUN_RELAY_DOMAIN} {
-    @websocket path /v1/ws
-    reverse_proxy @websocket relay:8765
-    reverse_proxy relay:8766
+	@installer path /LongRun/LongRun-*.dmg
+	respond @installer 404
+	@websocket path /v1/ws
+	reverse_proxy @websocket relay:8765
+	reverse_proxy relay:8766
 }

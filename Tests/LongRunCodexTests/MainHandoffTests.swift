@@ -11,6 +11,9 @@ import Testing
     var active = true
     var flags = [String]()
     var exhausted = false
+    var failureStatus = "idle"
+    var failureCode = "usageLimitExceeded"
+    var completedAt = 101.0
     var queued = false
     var actions = [String]()
     override func request(_ method: String, _ params: JSON = [:], timeout: Int = 18) async throws -> JSON {
@@ -22,7 +25,7 @@ import Testing
         case "thread/loaded/list": return ["data": [thread]]
         case "thread/list", "thread/read":
             let status: JSON = method == "thread/list" ? ["type": "notLoaded"] :
-                ["type": active ? "active" : "idle", "activeFlags": flags]
+                ["type": active ? "active" : (exhausted ? failureStatus : "idle"), "activeFlags": flags]
             let row: JSON = ["id": thread, "originator": "Codex Desktop", "source": "appServer",
                              "cwd": "/project", "createdAt": 100.0, "parentThreadId": NSNull(),
                              "attachedToThreadId": NSNull(), "forkedFromId": NSNull(), "ephemeral": false, "status": status]
@@ -30,8 +33,8 @@ import Testing
         case "thread/queue/list": return ["data": queued ? ["queued"] : []]
         case "thread/turns/list":
             if exhausted {
-                let failure: JSON = ["id": turn, "status": "failed", "completedAt": 101.0,
-                                     "error": ["codexErrorInfo": "usageLimitExceeded"]]
+                let failure: JSON = ["id": turn, "status": "failed", "completedAt": completedAt,
+                                     "error": ["codexErrorInfo": failureCode]]
                 return ["data": [failure]]
             }
             return ["data": [["id": turn, "status": active ? "inProgress" : "interrupted"]]]
@@ -55,7 +58,102 @@ import Testing
     }
 }
 
+@MainActor private final class MultiThreadLink: CodexChannel {
+    let first = HandoffLink(stream: Stdio(configure: Process()), readOnly: false)
+    let second = HandoffLink(stream: Stdio(configure: Process()), readOnly: false)
+
+    override func request(_ method: String, _ params: JSON = [:], timeout: Int = 18) async throws -> JSON {
+        if method == "thread/loaded/list" { return ["data": [first.thread, second.thread]] }
+        let link = params["threadId"] as? String == second.thread ? second : first
+        return try await link.request(method, params, timeout: timeout)
+    }
+}
+
 @MainActor struct MainHandoffTests {
+    @Test func terminalQuotaFailureNeedsExactProofAtCloseAndResume() async throws {
+        let link = HandoffLink(stream: Stdio(configure: Process()), readOnly: false)
+        defer { link.close() }
+        link.active = false
+        link.exhausted = true
+        link.failureStatus = "systemError"
+        link.user = "next"
+        let source = link.target
+        let rows = try await link.observeThreads(source, environment: .daily, host: PrivateFiles.fingerprint("local", source.owner),
+            launch: .distantPast, receipts: [:], usage: nil, tracked: [], requireIdleQueues: false)
+        let failed = try #require(rows.first?.observation)
+        #expect(failed.activity == .exhausted(willRetry: false, terminal: true))
+        try await link.stopForRotation([failed], source: source, beforeInterrupt: { Issue.record("unexpected interrupt") }, validate: {})
+        for ordinarySource in [nil, source] {
+            await #expect(throws: CodexIssue.mainChanged) {
+                try await link.verifyMainBeforeClose(rotation: nil, source: ordinarySource)
+            }
+        }
+        func blocked() async {
+            await #expect(throws: CodexIssue.mainChanged) {
+                try await link.verifyMainBeforeClose(rotation: [failed], source: source)
+            }
+        }
+        link.queued = true
+        await blocked()
+        link.queued = false
+        link.failureCode = "serverOverloaded"
+        await blocked()
+        link.failureCode = "usageLimitExceeded"
+        link.completedAt = 0
+        await blocked()
+        link.completedAt = 101
+        link.turn = "different"
+        await blocked()
+        link.turn = failed.turn
+        link.user = "someoneElse"
+        await blocked()
+        link.user = "next"
+        link.active = true
+        link.flags = ["waitingOnApproval"]
+        await blocked()
+        link.active = false
+        link.flags = []
+        #expect(link.actions.isEmpty)
+        try await link.verifyMainBeforeClose(rotation: [failed], source: source)
+        link.failureCode = "other"
+        await #expect(throws: CodexIssue.mainInterrupted) {
+            try await link.resumeMain([failed], to: source, validate: {})
+        }
+        #expect(link.actions == ["thread/resume"])
+    }
+
+    @Test func twoQuotaFailuresCanRetryReadOnlyChecksAndContinueOnceEach() async throws {
+        let link = MultiThreadLink(stream: Stdio(configure: Process()), readOnly: false)
+        defer { link.first.close(); link.second.close(); link.close() }
+        let source = Profile(owner: PrivateFiles.fingerprint("original"), account: PrivateFiles.fingerprint("team"), name: "A")
+        let events = [link.first, link.second].map { thread in
+            thread.active = false
+            thread.exhausted = true
+            thread.failureStatus = "systemError"
+            thread.turn = UUID().uuidString
+            let target = Target(environment: .daily, host: PrivateFiles.fingerprint("local", source.owner),
+                account: source.account, workspace: PrivateFiles.fingerprint("/project"), thread: thread.thread)
+            return Observation(target: target, turn: thread.turn, activity: .exhausted(willRetry: false, terminal: true), time: Date())
+        }
+        try await link.stopForRotation(events, source: source, beforeInterrupt: { Issue.record("unexpected interrupt") }, validate: {})
+        link.second.queued = true
+        await #expect(throws: CodexIssue.mainChanged) {
+            try await link.verifyMainBeforeClose(rotation: events, source: source)
+        }
+        link.second.queued = false
+        await #expect(throws: CodexIssue.mainChanged) {
+            try await link.verifyMainBeforeClose(rotation: [events[0]], source: source)
+        }
+        #expect(link.first.actions.isEmpty && link.second.actions.isEmpty)
+        try await link.verifyMainBeforeClose(rotation: events, source: source)
+        link.first.user = "next"
+        link.second.user = "next"
+        try await link.resumeMain(events, to: link.first.target, validate: {})
+        for thread in [link.first, link.second] {
+            #expect(thread.actions == ["thread/resume", "turn/start"])
+        }
+    }
+
     @Test func staleListingRequiresLiveStatusAndRechecksQueueBeforeInterrupt() async throws {
         let link = HandoffLink(stream: Stdio(configure: Process()), readOnly: false)
         defer { link.close() }

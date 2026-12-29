@@ -79,7 +79,7 @@ Give Codex a different opening scene. Preview four of LongRun’s launch animati
 
 Open **Launch Skins**, download a skin, preview it, adjust the speed, and select **Apply**. Keep LongRun running and the skin will play the next time you open Codex. Installed skins work offline. Click the animation to skip it.
 
-[Anonymous usage sharing](services/relay/README.md#使用统计) is on by default. Turn it off under **Launch Skins → Usage Statistics**. Reports include launch and skin events, relevant versions, and skin IDs. They exclude accounts, device IDs, and conversations.
+[Anonymous statistics](services/relay/README.md#使用统计) cover app installations, launches, and skin activity. Separate random identifiers count unique browsers for website downloads and unique local profiles for installations. Reports exclude accounts, hardware IDs, and conversations. In-app sharing is on by default. Turn it off under **Launch Skins → Usage Statistics**.
 
 ### Contribute to LongRun
 

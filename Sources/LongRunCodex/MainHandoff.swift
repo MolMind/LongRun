@@ -67,13 +67,11 @@ extension CodexChannel {
 
     private func terminal(_ item: Observation) async throws -> Bool {
         let row = try await mainMetadata(item.target.thread)
-        guard ThreadDecoder.matches(row, target: item.target) else { throw CodexIssue.mainChanged }
+        guard ThreadDecoder.matches(row, target: item.target), let status = row["status"] as? JSON
+        else { throw CodexIssue.mainChanged }
         let last = try await lastMainTurn(item.target.thread)
-        guard last["id"] as? String == item.turn, (row["status"] as? JSON)?["type"] as? String == "idle"
-        else { return false }
-        if last["status"] as? String == "interrupted" { return item.activity == .running }
-        return item.activity == .exhausted(willRetry: false, terminal: true) && last["status"] as? String == "failed" &&
-            (last["error"] as? JSON)?["codexErrorInfo"] as? String == "usageLimitExceeded"
+        guard item.requiresHandoff, last["id"] as? String == item.turn else { return false }
+        return ThreadDecoder.activity(status, turn: last) == (item.activity == .running ? .stopped : item.activity)
     }
 
     func interruptMain(_ selected: [MainTurn], validate: () throws -> Void) async throws {
@@ -227,51 +225,75 @@ extension Accounts {
 }
 
 extension CodexChannel {
+    private func checkRotationInventory(_ events: [Observation], source: Profile) async throws {
+        guard try await currentMainMember([source]) != nil,
+              let ids = try await list("thread/loaded/list") as? [String],
+              ids.count == events.count, Set(ids).count == ids.count,
+              Set(ids) == Set(events.map { $0.target.thread })
+        else { throw CodexIssue.mainChanged }
+    }
+
+    private func checkRotationTurn(_ event: Observation, source: Profile, stopped: Bool) async throws -> Bool {
+        let id = event.target.thread
+        let row = try await mainMetadata(id)
+        guard ThreadDecoder.matches(row, target: event.target), let status = row["status"] as? JSON,
+              event.target.account == source.account, !event.turn.isEmpty,
+              event.input != .queued, event.input != .editing else { throw CodexIssue.mainChanged }
+        try await checkQueue(id)
+        let turn = try await lastMainTurn(id)
+        guard turn["id"] as? String == event.turn else { throw CodexIssue.mainChanged }
+        if event.activity == .running {
+            if stopped { return ThreadDecoder.activity(status, turn: turn) == .stopped }
+            return status["type"] as? String == "active" && (status["activeFlags"] as? [String])?.isEmpty == true
+                && turn["status"] as? String == "inProgress"
+        }
+        return event.activity.permitsRestart && ThreadDecoder.activity(status, turn: turn) == event.activity
+    }
+
+    /// Only a guard rotation carries evidence for a terminal quota failure.
+    /// Manual and phone switches still require the ordinary idle check.
+    func verifyMainBeforeClose(rotation: [Observation]?, source: Profile?) async throws {
+        guard let rotation else {
+            guard try await activeMainTurns().isEmpty else { throw CodexIssue.mainChanged }
+            return
+        }
+        guard let source, rotation.allSatisfy({
+            $0.target.environment == .daily && $0.target.host == PrivateFiles.fingerprint("local", source.owner)
+        }) else { throw CodexIssue.mainChanged }
+        try await verifyStoppedRotation(rotation, source: source)
+    }
+
+    private func verifyStoppedRotation(_ events: [Observation], source: Profile) async throws {
+        try await checkRotationInventory(events, source: source)
+        for event in events {
+            guard try await checkRotationTurn(event, source: source, stopped: true) else { throw CodexIssue.mainChanged }
+        }
+        try await checkRotationInventory(events, source: source)
+    }
+
     /// Check the complete loaded set before any write, and wait for the exact
     /// interrupted turns before permitting a restart or a destination start.
     func stopForRotation(_ events: [Observation], source: Profile, beforeInterrupt: () -> Void = {}, validate: () throws -> Void) async throws {
-        func inventory() async throws {
-            guard try await currentMainMember([source]) != nil,
-                  let ids = try await list("thread/loaded/list") as? [String],
-                  ids.count == events.count, Set(ids) == Set(events.map { $0.target.thread })
-            else { throw CodexIssue.mainChanged }
-        }
-        func check(_ event: Observation, stopped: Bool) async throws -> Bool {
-            let id = event.target.thread
-            let row = try await mainMetadata(id)
-            guard ThreadDecoder.matches(row, target: event.target), let status = row["status"] as? JSON,
-                  event.target.account == source.account else { throw CodexIssue.mainChanged }
-            try await checkQueue(id)
-            let turn = try await lastMainTurn(id)
-            guard turn["id"] as? String == event.turn else { throw CodexIssue.mainChanged }
-            if event.activity == .running {
-                if stopped { return ThreadDecoder.activity(status, turn: turn) == .stopped }
-                return status["type"] as? String == "active" && (status["activeFlags"] as? [String])?.isEmpty == true
-                    && turn["status"] as? String == "inProgress"
-            }
-            return event.activity.permitsRestart && ThreadDecoder.activity(status, turn: turn) == event.activity
-        }
-        try await inventory()
+        try await checkRotationInventory(events, source: source)
         // A lone running turn is checked immediately before interrupt below.
         for event in events where events.count > 1 || event.activity != .running {
-            guard try await check(event, stopped: false) else { throw CodexIssue.mainChanged }
+            guard try await checkRotationTurn(event, source: source, stopped: false) else { throw CodexIssue.mainChanged }
         }
         for event in events where event.activity == .running {
-            guard try await currentMainMember([source]) != nil, try await check(event, stopped: false)
+            guard try await currentMainMember([source]) != nil, try await checkRotationTurn(event, source: source, stopped: false)
             else { throw CodexIssue.mainChanged }
             try validate()
             beforeInterrupt()
             _ = try await request("turn/interrupt", ["threadId": event.target.thread, "turnId": event.turn])
         }
-        for event in events {
+        for event in events where event.activity == .running {
             for _ in 0..<60 {
                 try validate()
-                if try await check(event, stopped: true) { break }
+                if try await checkRotationTurn(event, source: source, stopped: true) { break }
                 try await Task.sleep(for: .milliseconds(150))
             }
-            guard try await check(event, stopped: true) else { throw CodexIssue.mainChanged }
         }
-        try await inventory()
+        try await verifyStoppedRotation(events, source: source)
         try validate()
     }
 }

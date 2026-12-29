@@ -153,6 +153,7 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
     var feedback: Task<Void, Never>?
     var updating = false
     var quotaSchedule = QuotaRefreshSchedule()
+    @Published var rotatingPool: UUID?
     @Published var rotationNotes = [UUID: String]()
     @Published var retainedDrafts = [MainDraft]()
 
@@ -618,6 +619,12 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
     }
 
     func recoverGuard(_ poolID: UUID) {
+        // Entering perform() sets busy, which would invalidate an automatic
+        // switch while it is waiting for the desktop or the new login.
+        guard rotatingPool == nil else {
+            flash("正在切换守护账号，请等待切换完成。")
+            return
+        }
         guard busy == nil, let binding = journal.state.guards[poolID] else {
             flash("无法恢复这个守护 Codex，请先核对账号和窗口。", for: 8)
             return

@@ -43,10 +43,8 @@ struct SkinPage: View {
                     VStack(alignment: .leading, spacing: 12) {
                         Toggle("分享匿名使用统计", isOn: Binding(get: { library.sharesUsage }, set: library.setSharing))
                             .toggleStyle(.switch)
-                        Text(
-                            "默认开启。开启后向 " + (library.endpointHost)
-                                + " 发送 LongRun 启动及皮肤安装、更新、预览、应用、播放、卸载事件，仅包含版本和相关皮肤 ID。")
-                        Text("不含账号、设备标识或会话内容。关闭后停止发送，已汇总的次数保留最多 90 天。")
+                        Text("使用随机编号去重，不含账号、硬件标识或会话内容。关闭后停止发送，统计最多保留 90 天。")
+                            .foregroundStyle(Color.muted)
                     }.font(.label(13)).fixedSize(horizontal: false, vertical: true).padding(18).frame(width: 320)
                 }
             if library.refreshing {
