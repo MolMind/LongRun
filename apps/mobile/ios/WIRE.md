@@ -1,6 +1,6 @@
-# iOS 0.1.0 本地联调约定
+# iPhone 与 Mac 联调协议
 
-本文件记录 [Swift 客户端](LongRun/Network) 和 [Python 测试端](Tools/fixture_relay.py) 实际使用的格式，方便接入方复现 [P-05 至 P-08](../../../docs/decisions/cross-device-v1-plan.md) 的手机侧行为。正式 Mac、Relay 和手机三端仍需共同冻结协议与测试向量。目前模拟器回环测试可提交操作，真实远端只开放配对、读取和撤销。
+[连接指南](../../../docs/guide/iphone.md) · [手机传输层](LongRun/Network/DeviceChannel.swift) · [Mac 配对服务](../../../Sources/LongRunCodex/MacPairingService.swift) · [Relay](../../../services/relay/README.md)
 
 ## 传输与编码
 
@@ -8,17 +8,15 @@
 - `protocol` 与 `schemaVersion` 均为 1。发送方按 [Frame](LongRun/Network/Wire.swift) 编码，字段名排序，省略没有值的可选字段，无多余空白，斜杠和中文保持原文，整数使用十进制。时间使用带 Z 的 UTC 整秒，如 `2026-12-24T10:00:00Z`。未知字段、重复键或重新编码后字节不一致的消息均拒绝。
 - 签名输入为去掉 `signature` 后的整帧。签名使用 Ed25519，摘要使用 SHA-256，二进制统一编码为无填充 Base64URL。`scopeDigest` 对按原始值排序并以单个换行符连接的权限名计算摘要。`bindingHash` 对编码后的 `grant` 计算摘要。`publicKeyFingerprint` 对公钥原始字节计算摘要，界面的短指纹仅展示该摘要前 8 字节的十六进制。
 - 默认帧有效期 30 秒，最多 60 秒。拒绝已过期、签发时间超前超过 30 秒或截止时间距现在超过 60 秒的帧。
-- 当前依赖 WSS 传输保密，来源设备对会话事实签名。配对还绑定独立的密钥交换公钥。本地测试协议没有启用端到端正文加密，Relay 可见明文。测试只使用虚构数据。
+- 当前扫码绑定使用 [PhoneLink](../../../Sources/LongRunCodex/PhoneLink.swift) 封装业务消息。设备对原始帧签名，再用配对密钥加密，外层保留路由字段。握手、撤销及错误消息另行校验。旧只读绑定和本地测试使用的兼容路径不提供同等的正文加密。
 
 ## 配对与权限
 
-扫码内容为 `longrun://pair?relay=<经过百分号编码的WSS地址>&invite=<邀请ID>&digest=<邀请摘要>`。摘要覆盖完整的 [Invitation](LongRun/Network/Pairing.swift)。手输路径由中继地址和 6 到 128 字节的邀请 ID 组成，在手机上核对 Mac 的短指纹。
-
-1. 手机以随机临时 ID 向 Relay 发送 `pairing.invite.lookup`，此时不传稳定设备 ID 和设备公钥。
-2. 校验来源签名的 `pairing.invite.created`、中继地址、邀请 ID、有效期和可用权限。扫码路径额外核对摘要。默认只请求 `session.read`。
-3. 用户确认后，手机签名发送 `pairing.invite.accept`。手机公钥、配对 nonce 和授权范围均受签名保护。等待期间不将 Mac 加入设备列表。
-4. 只有签名的 `pairing.bound` 通过双方设备、公钥、邀请、nonce、版本、租户、授权子集与绑定摘要校验后，才写入本地配对记录。同一工作区只接受同一租户。
-5. 在线撤销发 `pairing.revoke`，接收来源签名且版本更高的 `pairing.revoked` 后清理记录。离线的「从此 iPhone 移除」仅清除本机记录，仍须在 Mac 侧撤销。已撤销的配对 ID 不能再次加入。
+1. Mac 注册主机并创建一次性邀请。当前二维码含 `relay`、`invite`、`digest` 与一次性 `key`。不要记录完整二维码或 URL。服务端注册令牌留在 Mac 和服务器。
+2. 手机以随机临时 ID 发送 `pairing.invite.lookup`，核对 `pairing.invite.created` 的来源签名、[邀请](LongRun/Network/Pairing.swift)摘要、地址、权限与有效期。
+3. 当前扫码路径要求 `scanRequired` 和受信任的 WSS 地址。手机对包含设备公钥、nonce、完整授权范围和 `scanProof` 的 `pairing.invite.accept` 签名。Mac 只自动接受仍在显示且证明有效的当前邀请。模拟器短码和旧只读邀请走独立路径。
+4. 手机验证 `pairing.bound` 中双方身份、公钥、邀请、nonce、版本、租户、权限和摘要后保存绑定。[设备密钥](LongRun/Network/Identity.swift)存入本机钥匙串，缓存使用 AES-GCM 加密。
+5. 在线撤销使用 `pairing.revoke`。确认 `pairing.revoked` 后清理绑定。Mac 离线发起断开时先停用本地授权，恢复联网后完成撤销。仅从 iPhone 移除本地记录无法撤销 Mac 授权。
 
 | 权限 | 用途 |
 | --- | --- |
@@ -28,6 +26,9 @@
 | `account.catalog` | 账号展示名、套餐、Mac 登录状态与额度 |
 | `pool.read` | 资源池与成员，依赖账号目录 |
 | `pool.manage` | 资源池编辑，依赖资源池读取 |
+| `account.manage` | 刷新额度、排序、调整归属或申请换号，依赖账号目录 |
+
+[账号与资源池操作](../../../Sources/LongRunCodex/PhoneCatalog.swift)还要核对动作对应的权限。移动成员需要 `pool.manage`。切换主窗口还需要 `pool.read`、`session.control` 和 Mac 上当前守护的单独授权。
 
 ## 连接和恢复
 
@@ -52,9 +53,11 @@
 | 暂停 | `paused` |
 | 继续 | `resumed` |
 
-`turnCompleted` 仅表示本轮结束。普通状态变化、失败、缺失事件或单独的 `codexAccepted` 都不足以证明操作已处理。来源 Mac 仍须按[主机账本约定](../../../docs/decisions/remote-management-protocol.md)核对真实 Codex 证据。手机不会从关闭通知推断哪一端的答案获采纳。
+`turnCompleted` 仅表示本轮结束。普通状态变化、失败、缺失事件或单独的 `codexAccepted` 都不足以证明操作已处理。来源 Mac 仍须按[主机账本约定](../../../docs/development/guard.md#手机操作与并发)核对真实 Codex 证据。手机不会从关闭通知推断哪一端的答案获采纳。
 
-失联、超时或缺口导致在途操作转为 `unknown`，相同请求版本不再提交。`expired`、`stale`、`rejected`、`revoked`、`offline`、`conflict` 也不自动重试。持久化仅保留关联元数据和未发送文字草稿。资源池使用独立的 `pool.update`，必须从更高版本快照核对 `appliedOperationId`、目标池和完整成员列表。
+失联、超时或缺口导致在途操作转为 `unknown`，相同请求版本不再提交。`expired`、`stale`、`rejected`、`revoked`、`offline`、`conflict` 也不自动重试。未发送的文字可保留为草稿，审批不会加入离线队列。
+
+账号和资源池分别使用 `catalog.update` 与 `pool.update`。手机从更新后的快照核对 `appliedOperationId` 和目标状态，例如成员列表、账号顺序或主窗口当前账号。错误由 `catalog.receipt` 返回。
 
 ## 复现
 

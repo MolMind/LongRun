@@ -21,7 +21,7 @@ windows/
 └── scripts/      本端构建、验证和打包脚本
 ```
 
-UI 框架、语言、最低 Windows 版本和安装格式尚未锁定。选择框架时需要同时评估窗口生命周期、通知、系统托盘、DPI、多屏、键盘操作、网络恢复和代码签名。共享协议以 `docs/decisions/cross-device-protocol.md`、`docs/decisions/cross-device-v1-plan.md` 和 iOS `apps/mobile/ios/WIRE.md` 为准。
+UI 框架、语言、最低 Windows 版本和安装格式尚未锁定。选择框架时需要同时评估窗口生命周期、通知、系统托盘、DPI、多屏、键盘操作、网络恢复和代码签名。跨端行为参见[守护与会话恢复](../../docs/development/guard.md)和[iOS 联调协议](../mobile/ios/WIRE.md)。
 
 ## 后续落地顺序
 

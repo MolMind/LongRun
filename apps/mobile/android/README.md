@@ -25,7 +25,7 @@ android/
     └── proguard-rules.pro
 ```
 
-`main/` 后续按 Android 标准布局拆分 `kotlin/`、`res/` 和 `AndroidManifest.xml`。共享消息格式应优先复用 `docs/decisions/cross-device-protocol.md` 与 iOS 的 `apps/mobile/ios/WIRE.md`，不要在 Android 端另造一套状态模型。
+`main/` 后续按 Android 标准布局拆分 `kotlin/`、`res/` 和 `AndroidManifest.xml`。共享消息和状态模型见[iOS 联调协议](../ios/WIRE.md)。
 
 ## 后续落地顺序
 

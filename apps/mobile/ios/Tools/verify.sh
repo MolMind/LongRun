@@ -19,7 +19,7 @@ xcrun simctl ui "$device" appearance "${IOS_APPEARANCE:-light}"
 plutil -lint LongRun.xcodeproj/project.pbxproj
 plutil -lint LongRun/PrivacyInfo.xcprivacy
 cmp LongRun/Assets.xcassets/Codex.imageset/codex.png ../../../Sources/LongRun/Assets/codex.png
-cmp LongRun/Assets.xcassets/LongRunMark.imageset/longrun-mark.svg ../../../docs/mobile/longrun-mark.svg
+cmp LongRun/Assets.xcassets/LongRunMark.imageset/longrun-mark.svg ../../../website/assets/longrun-mark.svg
 xcodebuild -quiet -scheme LongRun -project LongRun.xcodeproj -configuration Debug \
     -destination "platform=iOS Simulator,id=$device" -derivedDataPath build/Checks \
     -resultBundlePath "$root/test.xcresult" -parallel-testing-enabled NO test

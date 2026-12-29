@@ -52,12 +52,8 @@ reports/_local/
 tmp/
 private/
 
-# Generated verification evidence and raw local experiments
-docs/verification/codex-decisions/
-docs/verification/desktop-coop/
-docs/verification/remote-management/
-docs/verification/*.txt
-docs/verification/**/*.png
+# Legacy verification exports and private experiments
+/docs/verification/
 docs/**/_local/
 
 # Python and editor caches

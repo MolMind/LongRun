@@ -7,4 +7,4 @@ trap 'rm -rf "$tmp"' EXIT
 swiftc ../../../Sources/LongRun/LongRunMark.swift Tools/MakeIcon.swift -o "$tmp/icon"
 "$tmp/icon" "$assets/AppIcon.appiconset/AppIcon.png"
 cp ../../../Sources/LongRun/Assets/codex.png "$assets/Codex.imageset/codex.png"
-cp ../../../docs/mobile/longrun-mark.svg "$assets/LongRunMark.imageset/longrun-mark.svg"
+cp ../../../website/assets/longrun-mark.svg "$assets/LongRunMark.imageset/longrun-mark.svg"

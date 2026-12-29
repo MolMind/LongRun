@@ -4,14 +4,13 @@
   <p><strong>让长任务，安静地跑下去。</strong></p>
   <p>
     <a href="https://molmind.cn/LongRun/">官网</a> ·
+    <a href="docs/README.md">文档</a> ·
     <a href="README.en.md">English</a> ·
     <a href="https://github.com/MolMind/LongRun">GitHub</a>
   </p>
 </div>
 
-LongRun 是一款开源的原生 macOS 菜单栏工具，为 Codex 的长任务提供一个安静的守护层。它观察已经授权的任务状态，记录明确的额度中断，等待资源恢复，在确认原对话仍然安全时回到原处继续工作。
-
-LongRun 不替代 Codex 的界面和权限。审批、业务问题、任务内容和完成判断仍然属于 Codex 与用户。LongRun 只展示 Harness 提供的任务信息，并保留自己的守护记录、额度读数和验证回执。
+LongRun 是原生 macOS 菜单栏工具，用来管理 Codex 账号、资源池和长任务。它在授权范围内监控额度，满足条件时尝试在原会话接续任务。你可以继续使用原生 Codex 窗口，也可以在配对的 iPhone 上处理 Mac 提供的操作。
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="website/assets/overview.png">
@@ -22,28 +21,27 @@ LongRun 不替代 Codex 的界面和权限。审批、业务问题、任务内�
 
 ## 快速开始
 
-前往 [LongRun 官网](https://molmind.cn/LongRun/) 查看下载入口、平台支持和使用方式。
+1. 从[官网](https://molmind.cn/LongRun/zh.html)下载并安装 LongRun。需要 macOS 14 或更高版本。
+2. 在「账号」关联本机登录查看额度，或完成网页授权。在「资源池」新建池并拖入账号。
+3. 在「守护」点「添加守护 Codex」，选择窗口和池。主窗口可先监控额度，点「启用续跑」会重开窗口。
+
+手动换号不会发送消息。切换主窗口会影响共用默认登录的 Codex CLI，请先保存草稿。启用续跑后，剩余额度 ≤ 10% 时预查备用账号，≤ 2% 时再次核对原回合和队列。结果不确定时请先核对原会话。
+
+[Mac 使用与排查](docs/guide/macos.md) · [连接 iPhone](docs/guide/iphone.md) · [守护与会话恢复](docs/development/guard.md)
 
 ## [Codex 启动皮肤](https://molmind.cn/LongRun/zh.html#skins)
 
 在 LongRun 的「启动皮肤」里选一款喜欢的动画，按需下载，预览并调整播放速度，再点「一键应用」。保持 LongRun 运行，下次启动 Codex 就能看到。已安装的皮肤可离线播放，点击画面即可跳过。
 
-## LongRun 的定位
+匿名使用统计默认开启，可在「启动皮肤 → 使用统计」随时关闭。仅分享启动和皮肤操作次数及相关版本信息，不上传账号、设备标识或对话。
 
-- 记录明确的额度中断，等待资源恢复，再核对身份、模型、原对话和用户输入。
-- 管理本机账号与资源池，展示额度窗口、重置时间、最近读数和守护状态。
-- 继续使用 Codex 原生界面，不建立新的聊天窗口，不代替用户审批。
-- 只在明确分配的资源池上提供监听 `127.0.0.1` 的本机模拟服务。
+## 开发与贡献
 
-## 开源范围
+从仓库根目录运行 `swift run LongRun --demo` 体验演示，执行 `Scripts/verify.sh` 做常规验证。仓库包含 macOS 与 iPhone 客户端、Relay 服务和静态官网。项目使用 [Apache-2.0](LICENSE) 许可证。
 
-仓库公开 LongRun 的 macOS 客户端、手机端原型、静态官网、构建脚本和公开设计资料。项目使用 [Apache-2.0](LICENSE) 许可证。
+[文档目录](docs/README.md) · [源码导航](docs/project-brief.md) · [测试与打包](docs/development/verification.md) · [服务器部署与皮肤管理](services/relay/README.md#服务器部署)
 
-涉及账号授权、真实额度或用户日常环境的改动，请先确认授权范围，并在提交前移除账号标识、令牌、机器路径和原始运行日志。
-
-## 参与 LongRun
-
-欢迎通过 Issue 和 Pull Request 讨论产品边界、代码改进和可复现的公开问题。日常使用和下载入口统一放在官网。
+欢迎提交 Issue 和 Pull Request。涉及真实账号或工作区时请先确认授权范围，公开前移除账号标识、令牌、二维码、机器路径和原始日志。
 
 ---
 
