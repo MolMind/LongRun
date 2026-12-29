@@ -10,7 +10,7 @@
 cd services/relay
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-LONGRUN_RELAY_BOOTSTRAP_TOKEN=dev-token .venv/bin/python server.py \
+LONGRUN_RELAY_BOOTSTRAP_TOKEN="$(openssl rand -hex 32)" .venv/bin/python server.py \
   --host 127.0.0.1 --port 8765 --health-port 8766 --db /tmp/longrun-relay.sqlite3
 ```
 
@@ -27,7 +27,8 @@ LongRun 启动的隔离主机会响应 `sync.request`，回传有主机签名的
 仓库附带 `docker-compose.yml` 和 Caddy 配置。设置 `LONGRUN_RELAY_DOMAIN` 后可以用它作为 TLS 终止层，Relay 容器本身仍只监听内部网络。
 
 ```bash
-LONGRUN_RELAY_BOOTSTRAP_TOKEN='change-me' \
+: "${LONGRUN_RELAY_BOOTSTRAP_TOKEN:?请先通过密钥管理服务配置注册令牌}"
+export LONGRUN_RELAY_BOOTSTRAP_TOKEN
 LONGRUN_RELAY_PUBLIC_URL='wss://relay.example.com/v1/ws' \
 python3 server.py --host 127.0.0.1 --port 8765 --health-port 8766 --db /var/lib/longrun/relay.sqlite3
 ```
@@ -63,7 +64,20 @@ Mac 配对客户端从启动环境读取以下变量。请通过本机私有配�
 | `LONGRUN_RELAY_TENANT` | 自定义租户名 |
 | `LONGRUN_RELAY_TOKEN` | 对应服务端的 `LONGRUN_RELAY_BOOTSTRAP_TOKEN` |
 
-旧版已在钥匙串保存的默认服务凭据仍可使用。自建服务器需要在每次启动时提供完整配置。iOS 的管理权限仅信任指定的 WSS 地址。自建服务需先把 [Pairing.swift](../../apps/mobile/ios/LongRun/Network/Pairing.swift) 中的 `productionRelay` 改为自己的 WSS 地址，再构建 iOS 客户端。
+## 客户端服务地址
+
+公开源码不包含正式服务地址。未配置时，Mac 不自动连接更新、皮肤或统计服务，已安装的本地皮肤仍可使用。iPhone 不会自动信任扫码获得的任意管理地址。
+
+在仓库根目录新建 Git 忽略的 `private/ops/client-services.xcconfig`，用自己的域名替换示例。若服务位于根路径，省略第二行。
+
+```xcconfig
+LONGRUN_SERVICE_HOST = relay.example.com
+LONGRUN_SERVICE_PREFIX = /LongRun
+```
+
+- Mac 打包和 iPhone 编译时读取此配置。客户端会包含连接所需的公开地址。这里只填写主机、可选端口和路径前缀。禁止写入令牌、账号、SSH 配置或私钥。
+- 皮肤目录、更新和设备连接分别使用前缀下的 `/v1/skins`、`/updates/` 和 `/v1/ws`。发布脚本从同一配置读取服务地址，未配置时不会发送管理凭据。
+- Mac 配对使用上表的独立启动配置。仅在原部署需要沿用旧钥匙串授权时，可在配置文件里加 `LONGRUN_LEGACY_RELAY_TENANT` 指定原租户。更换服务器时移除此项，给新服务器单独配置凭据。iPhone 需要重新构建才能信任新的管理地址。
 
 ## 使用统计
 
@@ -83,7 +97,7 @@ Mac 端默认开启，可在「启动皮肤 → 使用统计」关闭。设置�
 services/relay/.venv/bin/python Scripts/skin-demo.py
 ```
 
-演示会启动本机临时 Relay 和 `swift run LongRun --demo`，终端显示后台地址和一次性演示环境的管理令牌。在 LongRun 进入「启动皮肤」，选择一张卡片下载安装，再预览、调整参数和应用。演示退出后会清理临时目录。演示公钥只对连接 127.0.0.1 的演示客户端生效。常规应用只信任源码内的公钥。
+演示会启动本机临时 Relay 和 `swift run LongRun --demo`，终端显示后台地址和临时管理令牌文件的位置，文件仅当前用户可读写。在 LongRun 进入「启动皮肤」，选择一张卡片下载安装，再预览、调整参数和应用。演示退出后会清理临时目录。演示公钥只对连接 127.0.0.1 的演示客户端生效。常规应用只信任源码内的公钥。
 
 ### 发布流程
 
@@ -100,7 +114,7 @@ services/relay/.venv/bin/python Scripts/skin-demo.py
 - 服务端启动时读取 `LONGRUN_SKIN_KEY`，值为 Base64 编码的 Ed25519 32 字节原始私钥，与 `SkinLibrary.swift` 中的公钥配对。未设置时关闭整个皮肤接口。备份私钥并通过服务端密钥配置注入。更换密钥前需规划旧客户端和离线目录的信任迁移。
 - `LONGRUN_SKIN_ADMIN` 为独立高强度随机令牌，未设置时禁用管理操作。请通过 HTTPS 访问后台，令牌只在页面内存中使用。不要复用 Relay 配对令牌。
 - 容器的 `LONGRUN_SKIN_DIR` 默认为 `/data/skins`，持久保存版本记录和按 SHA-256 命名的图片与视频。首次启用导入并上架十一款皮肤，后续启动保留后台操作。使用单个 Relay 实例写入此目录。历史版本和未引用的上传会保留，应监控磁盘并整体备份。
-- 客户端目录根地址示例为 `https://relay.example.invalid/LongRun/v1/skins`，自建服务可用 `LONGRUN_SKIN_URL=https://relay.example.com/v1/skins` 指定地址，并使用自己的签名公钥构建客户端。管理页位于根地址下的 `/admin`。公开接口为 `GET /catalog` 和 `GET /files/{sha256}`，管理接口为 `GET/POST /manage` 和 `POST /upload`。客户端校验目录签名、文件大小、摘要、类型和像素限制后再切换本地版本。
+- 皮肤服务使用上面的客户端服务地址。开发时可用 `LONGRUN_SKIN_URL=https://relay.example.com/v1/skins` 指定地址，并使用自己的签名公钥构建客户端。管理页位于根地址下的 `/admin`。公开接口为 `GET /catalog` 和 `GET /files/{sha256}`，管理接口为 `GET/POST /manage` 和 `POST /upload`。客户端校验目录签名、文件大小、摘要、类型和像素限制后再切换本地版本。
 - Mac 端将已安装资源保存在 `~/Library/Application Support/LongRun/Skins`。旧版内置皮肤不会自动下载。升级后需重新选择、下载和应用，原有播放速度和欢迎语设置会保留。
 
 在仓库根目录执行联调检查，使用临时密钥和临时目录。

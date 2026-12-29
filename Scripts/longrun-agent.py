@@ -10,8 +10,10 @@ import time
 import urllib.error
 import urllib.request
 
+from service_config import service_url
+
 ROOT = Path(__file__).resolve().parents[1]
-BASE = "https://relay.example.invalid/LongRun/v1/skins/"
+
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -20,6 +22,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def api(route, data=None):
+    base = service_url() + "/v1/skins/"
     scope = "releases" if route.startswith("releases") else "skins"
     token = os.getenv("LONGRUN_AGENT_" + scope.upper())
     if not token:
@@ -31,14 +34,14 @@ def api(route, data=None):
     if isinstance(data, dict):
         data = json.dumps(data).encode()
         mime = "application/json"
-    request = urllib.request.Request(BASE + route, data=data,
+    request = urllib.request.Request(base + route, data=data,
         headers={"Authorization": "Bearer " + token, "Content-Type": mime})
     try:
         with urllib.request.build_opener(NoRedirect()).open(request, timeout=180) as response:
             return json.load(response)
     except urllib.error.HTTPError as error:
-        detail = error.read(4096)
-        raise ValueError(f"{route} HTTP {error.code}: {detail.decode(errors='replace')}") from None
+        # Gateways may include authorization headers or internal hosts in error pages.
+        raise ValueError(f"{route} HTTP {error.code}") from None
 
 
 def release(args):
@@ -157,7 +160,8 @@ def main():
         result = skin(args) if args.command.startswith("skin") else release(args)
         print(json.dumps(result, ensure_ascii=False))
     except (OSError, ValueError, KeyError, TypeError) as error:
-        print(json.dumps({"error": str(error)}, ensure_ascii=False), file=sys.stderr)
+        message = str(error) if isinstance(error, ValueError) else "Check service connectivity and local files"
+        print(json.dumps({"error": message}, ensure_ascii=False), file=sys.stderr)
         sys.exit(1)
 
 

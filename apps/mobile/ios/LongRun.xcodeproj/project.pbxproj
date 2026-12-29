@@ -88,6 +88,8 @@
 		EEF46F97945E1B86D74DC33C /* Detail.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Detail.swift; sourceTree = "<group>"; };
 		AB1CCDE079E5720FF0992001 /* PhoneLink.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ../../../Sources/LongRunCodex/PhoneLink.swift; sourceTree = SOURCE_ROOT; };
 		F1CDB8FFD2B297C2C3359920 /* Wire.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Wire.swift; sourceTree = "<group>"; };
+		A581C80002FE491BBDDE7400 /* Service.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Service.xcconfig; sourceTree = "<group>"; };
+		A581C80002FE491BBDDE7401 /* Service.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Service.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -139,6 +141,7 @@
 		4CCCD0F393AFAE20EB752D97 /* LongRun */ = {
 			isa = PBXGroup;
 			children = (
+				A581C80002FE491BBDDE7401 /* Service.plist */,
 				482EA4FFC4E630EC3800632E /* LongRunApp.swift */,
 				98D76016220E6FAB992F3F79 /* Model */,
 				6072DB97ABCF5ABDEFCD5254 /* Network */,
@@ -221,6 +224,7 @@
 			children = (
 				43F18B33194A9252B5E6C942 /* Products */,
 				2AF52DB507B55E36E02549A5 /* Frameworks */,
+				A581C80002FE491BBDDE7400 /* Service.xcconfig */,
 				4CCCD0F393AFAE20EB752D97 /* LongRun */,
 				DEC626BB7B5627814F9FA240 /* LongRunTests */,
 				701A1C758D2425C09146A875 /* LongRunUITests */,
@@ -429,6 +433,7 @@
 		};
 		098C8B3C0F424AFC86C46149 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A581C80002FE491BBDDE7400 /* Service.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
@@ -437,6 +442,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = LongRun/Service.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = LongRun;
 				INFOPLIST_KEY_NSCameraUsageDescription = "扫描 Mac 上的 LongRun 一次性配对二维码。";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接你在 Mac 上指定的 LongRun 中继，获取已授权的会话。";
@@ -483,6 +489,7 @@
 		};
 		89C9B5C4A5BCDF933D5C7239 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A581C80002FE491BBDDE7400 /* Service.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
@@ -491,6 +498,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = LongRun/Service.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = LongRun;
 				INFOPLIST_KEY_NSCameraUsageDescription = "扫描 Mac 上的 LongRun 一次性配对二维码。";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接你在 Mac 上指定的 LongRun 中继，获取已授权的会话。";

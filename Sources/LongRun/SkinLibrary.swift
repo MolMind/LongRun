@@ -115,7 +115,8 @@ private final class SkinProgress: NSObject, URLSessionDownloadDelegate {
     @Published private(set) var refreshing = false
     @Published var notice: String?
     private var jobs = [String: Task<Void, Never>]()
-    private let root, endpoint: URL
+    private let root: URL
+    private let endpoint: URL?
     private let fixtures: URL?
     private let keyData: Data
     private var signed = Data()
@@ -128,7 +129,7 @@ private final class SkinProgress: NSObject, URLSessionDownloadDelegate {
         }
         return current + installed.values.filter { !listed.contains($0.id) }.sorted { $0.id < $1.id }
     }
-    var endpointHost: String { endpoint.host ?? "皮肤服务器" }
+    var endpointHost: String { endpoint?.host ?? "未配置的皮肤服务器" }
     enum Event: String { case launch, install, update, preview, apply, play, remove }
     private final class NoRedirect: NSObject, URLSessionTaskDelegate {
         func urlSession(
@@ -152,7 +153,7 @@ private final class SkinProgress: NSObject, URLSessionDownloadDelegate {
         }
     }
     func record(_ event: Event, item: SkinItem? = nil) {
-        guard sharesUsage, consentStore != nil,
+        guard let endpoint, sharesUsage, consentStore != nil,
             endpoint.scheme == "https" || (endpoint.scheme == "http" && endpoint.host == "127.0.0.1"), uploads.count < 8
         else { return }
         struct Report: Encodable {
@@ -182,14 +183,21 @@ private final class SkinProgress: NSObject, URLSessionDownloadDelegate {
         let env = ProcessInfo.processInfo.environment
         fixtures = demo ? env["LONGRUN_SKIN_FIXTURES"].map { URL(fileURLWithPath: $0) } : nil
 
-        let production = URL(string: "https://relay.example.invalid/LongRun/v1/skins")!
-        endpoint = env["LONGRUN_SKIN_URL"].flatMap(URL.init(string:)) ?? production
-        let consentKey = "metrics.optIn.v1." + endpoint.absoluteString
+        let base = Bundle.main.object(forInfoDictionaryKey: "LongRunServiceBaseURL") as? String
+        let source = env["LONGRUN_SKIN_URL"] ?? base.map { $0 + "/v1/skins" }
+        endpoint = source.flatMap { value -> URL? in
+            guard let url = URL(string: value), let host = url.host, !host.isEmpty,
+                url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+                url.scheme == "https" || (url.scheme == "http" && host == "127.0.0.1")
+            else { return nil }
+            return url
+        }
+        let consentKey = "metrics.optIn.v1." + (endpoint?.absoluteString ?? "offline")
         self.consentKey = consentKey
-        consentStore = demo ? nil : .standard
-        sharesUsage = !demo && (consentStore?.object(forKey: consentKey) as? Bool ?? true)
+        consentStore = demo || endpoint == nil ? nil : .standard
+        sharesUsage = consentStore != nil && (consentStore?.object(forKey: consentKey) as? Bool ?? true)
         // A local demo uses a temporary key and a separate, disposable library.
-        let localDemo = demo && endpoint.host == "127.0.0.1" && fixtures == nil
+        let localDemo = demo && endpoint?.host == "127.0.0.1" && fixtures == nil
         if localDemo, let path = env["LONGRUN_DEMO_SKIN_DIR"], let key = env["LONGRUN_DEMO_SKIN_PUBLIC_KEY"],
             let raw = Data(base64Encoded: key)
         {
@@ -252,6 +260,10 @@ private final class SkinProgress: NSObject, URLSessionDownloadDelegate {
     }
     func refresh() async {
         guard fixtures == nil, !refreshing else { return }
+        guard let endpoint else {
+            notice = "未配置皮肤服务，已安装的皮肤仍可使用。"
+            return
+        }
         refreshing = true; defer { refreshing = false }
         do {
             let data = try await Self.fetch(endpoint.appending(path: "catalog"), limit: 2097152)
@@ -284,6 +296,7 @@ private final class SkinProgress: NSObject, URLSessionDownloadDelegate {
         let cache = root.appending(path: "_covers")
         let url = cache.appending(path: asset.sha256 + ".png")
         if let data = try? Data(contentsOf: url), (try? asset.check(data)) != nil { return NSImage(data: data) }
+        guard let endpoint else { return nil }
         do {
             let data = try await Self.fetch(endpoint.appending(path: "files/" + asset.sha256), limit: asset.size)
             try asset.check(data)
@@ -296,7 +309,7 @@ private final class SkinProgress: NSObject, URLSessionDownloadDelegate {
     func cancel(_ id: String) { jobs[id]?.cancel() }
     func install(_ item: SkinItem) {
         let id = item.id
-        guard fixtures == nil, jobs[id] == nil, catalog.contains(where: { $0.id == id && $0.version == item.version })
+        guard let endpoint, fixtures == nil, jobs[id] == nil, catalog.contains(where: { $0.id == id && $0.version == item.version })
         else { return }
         progress[id] = 0; notice = nil
         jobs[id] = Task { [self, signed] in

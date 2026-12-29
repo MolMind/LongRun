@@ -30,9 +30,12 @@ extension PanelModel {
     }
 
     private func savedRelay() -> RelayConfiguration? {
-        if let custom = RelayConfiguration.fromEnvironment() { return custom }
-        guard let token = RelayConfiguration.savedBootstrapToken else { return nil }
-        return try? .hosted(bootstrapToken: token)
+        let env = ProcessInfo.processInfo.environment
+        if ["LONGRUN_RELAY_URL", "LONGRUN_RELAY_TENANT", "LONGRUN_RELAY_TOKEN", "LONGRUN_RELAY_API_URL"]
+            .contains(where: { env[$0] != nil }) {
+            return RelayConfiguration.fromEnvironment(env)
+        }
+        return .hosted()
     }
 
     /// Normal launch never opens Keychain for an unpaired installation.

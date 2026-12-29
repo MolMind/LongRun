@@ -10,6 +10,8 @@ import tempfile
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from service_config import service_url
+
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / "private/ops/release-target.json"
 
@@ -24,7 +26,7 @@ def remote(action, body=b""):
     ])
     return subprocess.run(
         ["/usr/bin/ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", target["host"], command],
-        input=body, stdout=subprocess.PIPE, check=True, timeout=90,
+        input=body, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=90,
     ).stdout
 
 
@@ -43,7 +45,7 @@ def approve(job, current):
         raise ValueError("Invalid minimum build")
     if job["build"] == current["build"]:
         # Policy changes must refer to a previously signed package, even if dist was cleaned.
-        url = (ROOT / "Sources/LongRun/ClientUpdate.swift").read_text().split('static let endpoint = URL(string: "')[1].split('"')[0]
+        url = service_url() + "/updates/"
         envelope = json.loads(subprocess.check_output(["/usr/bin/curl", "-fsS", "--max-time", "20", url + "latest.json"]))
         raw = base64.b64decode(envelope["payload"])
         key.public_key().verify(base64.b64decode(envelope["signature"]), raw)
@@ -85,4 +87,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as error:
+        # Subprocess exceptions can contain the remote command and private paths.
+        raise SystemExit("Release worker failed (" + type(error).__name__ + ")") from None

@@ -11,10 +11,16 @@ struct ClientRelease: Decodable, Equatable, Sendable {
     let bytes: Int64
     let sha256: String
 
-    static let endpoint = URL(string: "https://relay.example.invalid/LongRun/updates/")!
+    static let endpoint: URL? = {
+        guard let base = Bundle.main.object(forInfoDictionaryKey: "LongRunServiceBaseURL") as? String,
+            let url = URL(string: base), url.scheme == "https", url.host != nil,
+            url.user == nil, url.password == nil, url.query == nil, url.fragment == nil
+        else { return nil }
+        return url.appending(path: "updates", directoryHint: .isDirectory)
+    }()
     static let publicKey = (Bundle.main.object(forInfoDictionaryKey: "LongRunUpdatePublicKey") as? String)
         .flatMap { Data(base64Encoded: $0) } ?? Data()
-    var archive: URL { Self.endpoint.appending(path: "LongRun-\(version).dmg") }
+    var archive: URL? { Self.endpoint?.appending(path: "LongRun-\(version).dmg") }
 
     static func verified(_ data: Data, key: Data = publicKey) throws -> Self {
         struct Envelope: Decodable {
@@ -112,7 +118,7 @@ private final class UpdateDownload: NSObject, URLSessionDownloadDelegate, Sendab
 
     init(enabled: Bool) {
         build = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
-        self.enabled = enabled && build > 0 && ClientRelease.publicKey.count == 32
+        self.enabled = enabled && build > 0 && ClientRelease.endpoint != nil && ClientRelease.publicKey.count == 32
             && Bundle.main.bundleIdentifier == "com.molmind.LongRun"
         if self.enabled, let data = UserDefaults.standard.data(forKey: Self.policyKey),
             let saved = try? ClientRelease.verified(data)
@@ -145,7 +151,8 @@ private final class UpdateDownload: NSObject, URLSessionDownloadDelegate, Sendab
     private func fetchRelease() async {
         defer { task = nil }
         do {
-            let manifest = try await UpdateDownload.fetch(ClientRelease.endpoint.appending(path: "latest.json"), limit: 8192)
+            guard let endpoint = ClientRelease.endpoint else { return }
+            let manifest = try await UpdateDownload.fetch(endpoint.appending(path: "latest.json"), limit: 8192)
             defer { try? FileManager.default.removeItem(at: manifest) }
             let data = try Data(contentsOf: manifest)
             let latest = try ClientRelease.verified(data)
@@ -168,7 +175,8 @@ private final class UpdateDownload: NSObject, URLSessionDownloadDelegate, Sendab
             discardArchive()
             release = latest
             phase = .downloading(0)
-            let result = try await UpdateDownload.fetch(latest.archive, limit: latest.bytes) { [weak self] fraction in
+            guard let archiveURL = latest.archive else { throw UpdateFailure.invalid }
+            let result = try await UpdateDownload.fetch(archiveURL, limit: latest.bytes) { [weak self] fraction in
                 Task { @MainActor in
                     guard let self, case .downloading(let previous) = self.phase, fraction >= previous else { return }
                     self.phase = .downloading(fraction)

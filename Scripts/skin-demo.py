@@ -65,7 +65,10 @@ async def demo(directory, check):
             cmd = [binary]
         else:
             print("管理后台", base + "/admin", flush=True)
-            print("仅本次可用的本地管理令牌", token, flush=True)
+            credential = directory / "demo-admin.token"
+            with os.fdopen(os.open(credential, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as stream:
+                stream.write(token)
+            print("临时管理令牌文件（退出时删除）", credential, flush=True)
             cmd = ["swift", "run", "LongRun", "--demo"]
         process = await asyncio.create_subprocess_exec(*cmd, env=env, cwd=ROOT)
         return await process.wait()

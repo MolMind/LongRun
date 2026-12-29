@@ -8,8 +8,24 @@ import Testing
     private let now = Date()
     private let identity = HostRelayIdentity()
 
+    private func fixtureConfig() throws -> RelayConfiguration {
+        try RelayConfiguration(relay: URL(string: "wss://relay.example.invalid/v1/ws")!,
+            api: URL(string: "https://relay.example.invalid")!, tenantID: "test", bootstrapToken: "fixture")
+    }
+
+    @Test func rejectCredentialsInServiceURLs() {
+        var env = ["LONGRUN_RELAY_URL": "wss://relay.example.invalid/v1/ws",
+            "LONGRUN_RELAY_TENANT": "test", "LONGRUN_RELAY_TOKEN": "fixture"]
+        #expect(RelayConfiguration.fromEnvironment(env)?.api.absoluteString == "https://relay.example.invalid")
+        for url in ["https://relay.example.invalid/?key=invalid", "https://user@relay.example.invalid",
+                    "https://relay.example.invalid/#invalid", "http://relay.example.invalid"] {
+            env["LONGRUN_RELAY_API_URL"] = url
+            #expect(RelayConfiguration.fromEnvironment(env) == nil)
+        }
+    }
+
     private func grant(_ scopes: [String], phone: HostRelayIdentity = .init()) throws -> RelayGrant {
-        let config = try RelayConfiguration.hosted(bootstrapToken: "fixture")
+        let config = try fixtureConfig()
         return RelayGrant(
             tenantID: config.tenantID, relay: config.relay, hostID: identity.deviceId, phoneID: phone.deviceId,
             phoneKey: phone.publicKey,
@@ -113,7 +129,7 @@ import Testing
         let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString).appending(
             path: "grants.json")
         defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-        let config = try RelayConfiguration.hosted(bootstrapToken: "fixture")
+        let config = try fixtureConfig()
         let binding = try grant(["session.read"])
         try PrivateFiles.store([binding.route.id: binding], at: file)
         let service = MacPairingService(configuration: config, identity: identity)

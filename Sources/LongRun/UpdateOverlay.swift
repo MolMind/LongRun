@@ -91,8 +91,8 @@ struct UpdateOverlay: ViewModifier {
         } else if failed {
             HStack {
                 Button("重试", action: updates.check)
-                if let release = updates.release {
-                    Link("下载 DMG", destination: release.archive)
+                if let archive = updates.release?.archive {
+                    Link("下载 DMG", destination: archive)
                 }
             }
         }

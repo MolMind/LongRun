@@ -7,7 +7,11 @@ struct InviteReference: Equatable {
     let digest: String?
     let scanKey: String?
 
-    static let productionRelay = URL(string: "wss://relay.example.invalid/LongRun/v1/ws")!
+    static let productionRelay: URL? = {
+        guard let value = Bundle.main.object(forInfoDictionaryKey: "LongRunRelayURL") as? String,
+              let url = URL(string: value), validRelay(url) else { return nil }
+        return url
+    }()
 
     static func validRelay(_ url: URL) -> Bool {
         guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),

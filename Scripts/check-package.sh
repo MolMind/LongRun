@@ -38,7 +38,16 @@ for asset in Dragon.msl Whale.msl Eclipse.msl Eyes.msl Limitless.msl Crows.msl M
     cmp "$contents/Resources/LongRun_LongRun.bundle/Contents/Resources/$asset" "Sources/LongRun/Assets/$asset"
 done
 cmp "$contents/Resources/ThirdPartyNotices.txt" ThirdPartyNotices.txt
-cmp "$contents/Info.plist" Resources/Info.plist
+python3 - "$contents/Info.plist" <<'PYTHON'
+from pathlib import Path
+import plistlib, sys
+from Scripts.service_config import client_settings
+
+expected = plistlib.loads(Path("Resources/Info.plist").read_bytes())
+expected.update(client_settings())
+if plistlib.loads(Path(sys.argv[1]).read_bytes()) != expected:
+    sys.exit("Unexpected packaged application configuration")
+PYTHON
 test "$(readlink "$point/Applications")" = "/Applications"
 test -s "$contents/Resources/LongRun.icns"
 test -s "$point/.background/background.tiff"

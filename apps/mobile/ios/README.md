@@ -8,7 +8,7 @@ SwiftUI 原生客户端，支持 iOS 17 及以上的 iPhone，只依赖系统框
 
 1. 在 Xcode 打开 [LongRun.xcodeproj](LongRun.xcodeproj)，选择 LongRun Scheme 和已连接的 iPhone。
 2. 在 **Signing & Capabilities** 启用自动签名，选择自己的开发团队。若 Bundle Identifier 冲突，将 `com.molmind.LongRun.ios` 改为自己的唯一值。
-3. 自建 Relay 时，先把 [Pairing.swift](LongRun/Network/Pairing.swift) 的 `productionRelay` 设为自己的 WSS 地址。手机只信任构建时指定的管理服务，真机界面没有手动输入地址或配对码的入口。
+3. 先按[客户端服务地址](../../../services/relay/README.md#客户端服务地址)配置受信任的 Relay，再构建应用。真机只通过扫码连接，未配置服务地址时不会授予管理权限。
 4. 在 iPhone「设置 → 隐私与安全性 → 开发者模式」开启开发者模式，按 ⌘R 构建安装。若系统提示不受信任，在「设置 → 通用 → VPN 与设备管理」信任对应开发者，再按[连接指南](../../../docs/guide/iphone.md)扫码。
 
 开发签名的有效期与设备范围由开发账号决定。分发到其他设备还需单独处理发布签名。

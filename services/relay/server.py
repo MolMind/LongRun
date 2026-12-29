@@ -295,14 +295,14 @@ class Relay:
         if frame.get("pairingId"):
             pairing = self.store.pairing(frame["pairingId"])
             if not pairing or pairing["tenant"] != tenant or pairing["phone_id"] != device or pairing["phone_key"] != public:
-                if os.environ.get("LONGRUN_RELAY_DEBUG"): print("handshake binding mismatch", frame["pairingId"], device, bool(pairing), pairing["phone_id"] if pairing else None, pairing["phone_key"] == public if pairing else None, flush=True)
+                if os.environ.get("LONGRUN_RELAY_DEBUG"): print("handshake binding mismatch", flush=True)
                 return None
             if pairing["revoked_at"] is not None:
                 verify(frame, public)
                 await self.failure(ws, device, "revoked", tenant=tenant, pairing=pairing)
                 return None
             if int(p.get("lastRevocationVersion", -1)) != int(pairing["revocation_version"]):
-                if os.environ.get("LONGRUN_RELAY_DEBUG"): print("handshake rev mismatch", p.get("lastRevocationVersion"), pairing["revocation_version"], flush=True)
+                if os.environ.get("LONGRUN_RELAY_DEBUG"): print("handshake rev mismatch", flush=True)
                 return None
         else:
             host = self.store.host(tenant, device)
@@ -453,7 +453,7 @@ class Relay:
                 data = raw.encode() if isinstance(raw, str) else raw
                 frame = parse_frame(data)
                 if os.environ.get("LONGRUN_RELAY_DEBUG"):
-                    print("relay frame", peer.device if peer else "anonymous", frame.get("type"), flush=True)
+                    print("relay frame", "bound" if peer else "unbound", flush=True)
                 if peer:
                     stamp = now()
                     if stamp - peer.window_start >= 60: peer.window_start, peer.window_count = stamp, 0
@@ -512,7 +512,7 @@ class Relay:
             pass
         except Exception as error:
             if os.environ.get("LONGRUN_RELAY_DEBUG"):
-                print("relay reject", type(error).__name__, str(error), flush=True)
+                print("relay reject", type(error).__name__, flush=True)
             try: await ws.close(code=1008, reason="rejected")
             except Exception: pass
         finally:

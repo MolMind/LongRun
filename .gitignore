@@ -51,6 +51,23 @@ auth.json
 reports/_local/
 tmp/
 private/
+client-services.xcconfig
+release-target.json
+updates-ed25519
+*.env
+.envrc
+*.keychain
+*.mobileconfig
+*.ppk
+*.jks
+*.keystore
+*.p7b
+*.p7c
+*.der
+id_rsa
+id_ed25519
+.netrc
+.npmrc
 
 # Legacy verification exports and private experiments
 /docs/verification/

@@ -1,0 +1,2 @@
+// The optional file contains public client routing settings only.
+#include? "../../../private/ops/client-services.xcconfig"

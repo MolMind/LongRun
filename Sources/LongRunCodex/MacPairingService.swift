@@ -12,9 +12,13 @@ package struct RelayConfiguration: Sendable, Equatable {
     package let bootstrapToken: String
 
     package init(relay: URL, api: URL, tenantID: String, bootstrapToken: String) throws {
-        guard relay.scheme == "wss" || (relay.scheme == "ws" && ["localhost", "127.0.0.1"].contains(relay.host ?? "")),
-            api.scheme == "https" || (api.scheme == "http" && ["localhost", "127.0.0.1"].contains(api.host ?? "")),
-            !tenantID.isEmpty, !bootstrapToken.isEmpty
+        func valid(_ url: URL, scheme: String) -> Bool {
+            guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil,
+                parts.query == nil, parts.fragment == nil else { return false }
+            return parts.scheme == scheme || (parts.scheme == String(scheme.dropLast()) && ["localhost", "127.0.0.1"].contains(host))
+        }
+        guard valid(relay, scheme: "wss"), valid(api, scheme: "https"), !tenantID.isEmpty, !bootstrapToken.isEmpty
         else { throw CodexIssue.relay("请检查服务地址和注册配置。") }
         self.relay = relay; self.api = api; self.tenantID = tenantID; self.bootstrapToken = bootstrapToken
     }
@@ -72,11 +76,26 @@ package struct RelayConfiguration: Sendable, Equatable {
         }
     }
 
-    package static func hosted(bootstrapToken: String) throws -> Self {
-        try Self(
-            relay: URL(string: "wss://relay.example.invalid/LongRun/v1/ws")!,
-            api: URL(string: "https://relay.example.invalid/LongRun")!,
-            tenantID: "example-longrun", bootstrapToken: bootstrapToken)
+    // Legacy Keychain entries have no host binding. Only builds explicitly
+    // configured for that deployment may retrieve the old bootstrap token.
+    package static func hosted() -> Self? {
+        guard let base = Bundle.main.object(forInfoDictionaryKey: "LongRunServiceBaseURL") as? String,
+            let tenant = Bundle.main.object(forInfoDictionaryKey: "LongRunLegacyRelayTenant") as? String,
+            let api = URL(string: base), api.scheme == "https",
+            var components = URLComponents(url: api.appending(path: "v1/ws"), resolvingAgainstBaseURL: false)
+        else { return nil }
+        components.scheme = "wss"
+        guard let relay = components.url, let token = savedBootstrapToken else { return nil }
+        return try? Self(relay: relay, api: api, tenantID: tenant, bootstrapToken: token)
+    }
+}
+
+private final class RelayNoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
     }
 }
 
@@ -156,7 +175,7 @@ package struct PendingPairing: Sendable, Equatable {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil; config.httpCookieStorage = nil; config.urlCredentialStorage = nil
         config.connectionProxyDictionary = [:]; config.timeoutIntervalForRequest = 15
-        session = URLSession(configuration: config)
+        session = URLSession(configuration: config, delegate: RelayNoRedirect(), delegateQueue: nil)
     }
 
     package func restoreGrants(from file: URL) throws {
