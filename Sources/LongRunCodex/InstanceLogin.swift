@@ -189,3 +189,97 @@ struct LoginChange {
         catch { throw CodexIssue.rollbackUncertain }
     }
 }
+
+extension Profile {
+    package func renewingLogin(from fresh: Profile) throws -> Profile {
+        guard owner == fresh.owner, account == fresh.account, id != fresh.id,
+              (fresh.source == nil && (source == nil || source == .linkedCodex)) ||
+              (fresh.source == .apiKey && source == .apiKey) else { throw CodexIssue.identity }
+        var result = self
+        result.source = fresh.source
+        if fresh.openLoginOnExpiry == true { result.openLoginOnExpiry = true }
+        if let digest = fresh.emailDigest {
+            result.emailDigest = digest
+            result.updateContact(fresh.email)
+        }
+        if let reading = fresh.history.last { result.history.append(reading) }
+        result.needsLogin = false
+        result.readFailed = false
+        result.guardLoginExpiredAt = nil
+        return result
+    }
+}
+
+extension LoginStore {
+    // Move the new login locally. Logging out the pending backend would revoke it.
+    func transfer(_ fresh: Profile, to destination: LoginStore, save: () throws -> Void) throws {
+        guard self != destination, let login = try read() else { throw CodexIssue.credentialStore }
+        if fresh.source == .apiKey {
+            guard let record = try JSONSerialization.jsonObject(with: login.bytes) as? JSON,
+                  let raw = record["OPENAI_API_KEY"] as? String,
+                  try PlatformKey(raw, allowJSON: false).fingerprint == fresh.account else { throw CodexIssue.identity }
+        } else {
+            try login.check(fresh)
+        }
+        let change = try LoginChange(destination: destination, selected: login)
+        try change.commit()
+        do {
+            try replace(login, with: nil)
+            do { try save() }
+            catch {
+                do { try replace(nil, with: login) }
+                catch { throw CodexIssue.rollbackUncertain }
+                throw error
+            }
+        } catch {
+            try change.rollback()
+            throw error
+        }
+    }
+}
+
+extension Accounts {
+    private func idleBinding(for previous: Profile, in bindings: [LoginBinding]) throws -> LoginBinding? {
+        let binding = bindings.first { $0.id == previous.id }
+        if let binding {
+            guard binding.owner == previous.owner, binding.account == previous.account else { throw CodexIssue.identity }
+            if let runtime = try binding.runtime() {
+                guard try Desktop.idle(runtime) else { throw CodexIssue.instanceBusy }
+            } else {
+                guard try Desktop.mainIdle() else { throw CodexIssue.instanceBusy }
+            }
+        }
+        return binding
+    }
+
+    package func readyForReauthorization(_ profile: Profile) throws -> Bool {
+        guard !switchingInstance, !active.contains(profile.id), Desktop.running(profile.id) == nil else { return false }
+        do {
+            _ = try idleBinding(for: profile, in: LoginBinding.load())
+            return true
+        } catch CodexIssue.instanceBusy { return false }
+    }
+
+    package func renewLogin(_ previous: Profile, from fresh: Profile, save: (Profile) throws -> Void) throws {
+        let updated = try previous.renewingLogin(from: fresh)
+        guard !switchingInstance, !active.contains(previous.id), !active.contains(fresh.id),
+              Desktop.running(previous.id) == nil else { throw StorageError.busy }
+        let lock = try LoginBinding.acquire()
+        defer { withExtendedLifetime(lock) {} }
+        let bindings = try LoginBinding.load()
+        let binding = try idleBinding(for: previous, in: bindings)
+        let pending = try ProfileHome(id: fresh.id, createIfMissing: false)
+        let target = try ProfileHome(id: previous.id)
+        let leases = try (FileLease(pending.lock), FileLease(target.lock))
+        defer { withExtendedLifetime(leases) {} }
+        guard try Endpoint.current(target) == nil, try Endpoint.current(pending) == nil else { throw StorageError.busy }
+        try LoginStore.keyring(pending.home).transfer(fresh, to: .keyring(target.home)) {
+            try binding?.detachLocked()
+            do { try save(updated) }
+            catch {
+                if binding != nil { try LoginBinding.save(bindings) }
+                throw error
+            }
+        }
+    }
+}

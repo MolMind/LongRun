@@ -291,12 +291,27 @@ extension DemoData {
         usage.requests = count
         usage.seconds = count * 417
         usage.tokens = count * (1278 + (offset * 367) % 1311)
-        usage.disconnects = offset == 3 ? 1 : 0
+        usage.disconnects = offset % 3 + 1
+        usage.unknown = offset == 2 ? 1 : 0
         day.usage = usage
         day.interruptions = count % 3
         day.confirmed = offset == 0 ? 0 : day.interruptions
         day.approvals = count % 2
         day.answers = offset % 4 == 0 ? 1 : 0
+        day.unverified = offset == 1 ? 1 : 0
+        day.uncertain = offset == 0 ? 1 : 0
+        day.identityChanged = offset == 4 ? 1 : 0
+        if offset < 4 {
+            var events = [ReviewEvent]()
+            for kind in ReviewKind.allCases {
+                for _ in 0..<day.count(kind) {
+                    let index = events.count
+                    events.append(ReviewEvent(time: date - Double(1800 - index * 251), kind: kind,
+                                              main: index.isMultiple(of: 2), reference: index.isMultiple(of: 2) ? "a534c8" : "b719cd"))
+                }
+            }
+            day.events = events
+        }
         return day
     }
 }

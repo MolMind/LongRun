@@ -44,7 +44,7 @@ class SkinTests(unittest.IsolatedAsyncioTestCase):
                 if slot == "Video":
                     self.assertEqual(mime, "video/mp4")
                     self.assertEqual(movie(data), asset)
-                    self.assertEqual(asset["duration"], {"Kon": 7, "Makima": 6}[row["id"]])
+                    self.assertEqual(asset["duration"], {"Kon": 7, "Makima": 6, "Blossom": 6.5}[row["id"]])
                 else:
                     self.assertEqual(mime, "image/png")
                     self.assertEqual(png(data), asset)

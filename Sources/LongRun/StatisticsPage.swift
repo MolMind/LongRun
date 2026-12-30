@@ -14,17 +14,8 @@ struct StatisticsPage: View {
     @State private var range = 7
     @State private var showTime = false
 
-    private var days: [ReviewDay] {
-        let history = model.journal.state.review
-        return (0..<range).reversed().map { offset in
-            let date = model.now - Double(offset * 86400)
-            if model.demo && !model.conversations.isEmpty { return DemoData.statistics(date, offset) }
-            return history.first { $0.day == ReviewDay.index(date) } ?? ReviewDay(date: date)
-        }
-    }
-
     var body: some View {
-        let series = days
+        let series = model.statisticsDays(range)
         let total = series.reduce(into: GuardUsage()) { $0.add($1.usage ?? GuardUsage()) }
         let issues = series.map(\.incidents).reduce(0, +)
         GeometryReader { proxy in
@@ -40,17 +31,18 @@ struct StatisticsPage: View {
                                     "累计守护时长", duration(total.seconds), "clock", ChartInk.violet,
                                     series.map { $0.usage?.seconds ?? 0 }
                                 )
-                                summary(
-                                    "异常事件", issues.formatted(), "exclamationmark.triangle",
-                                    ChartInk.blue, series.map(\.incidents)
-                                )
+                                eventCard(.incidents, count: issues) {
+                                    summary("异常事件", issues.formatted(), nil, ChartInk.blue, series.map(\.incidents))
+                                }
                                 .longTip(
                                     "断连 \(total.disconnects) · 状态未知 \(total.unknown) · 发送待确认 \(series.map(\.uncertain).reduce(0,+))\n核验不足 \(series.map(\.unverified).reduce(0,+)) · 身份变更 \(series.map(\.identityChanged).reduce(0,+))"
                                 )
                             }
                             HStack(spacing: gap) {
-                                recent.tile(204)
-                                ring(series, compact: compact).tile(204)
+                                StatisticsRecent(model: model, days: series).tile(204)
+                                eventCard(.distribution, count: series.reduce(0) { $0 + $1.eventCount }) {
+                                    ring(series, compact: compact).tile(204)
+                                }
                             }
                             trends(series, total).tile(238)
                         }
@@ -75,12 +67,15 @@ struct StatisticsPage: View {
         }.frame(height: 45)
     }
 
-    private func summary(_ title: String, _ value: String, _ icon: String, _ color: Color, _ values: [Int]) -> some View
+    private func summary(_ title: String, _ value: String, _ icon: String?, _ color: Color, _ values: [Int]) -> some View
     {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text(title); Spacer(); Image(systemName: icon).foregroundStyle(Color.caption)
-            }
+                Text(title)
+                Spacer()
+                if let icon { Image(systemName: icon).foregroundStyle(Color.caption) }
+                else { openIcon }
+            }.frame(height: 21)
             Text(value).font(.figure(29, .semibold)).lineLimit(1).minimumScaleFactor(0.65)
             DailyStrip(
                 values: values, labels: values.indices.map { "第 \($0 + 1) 天 · \(values[$0])" },
@@ -89,71 +84,21 @@ struct StatisticsPage: View {
         }.tile(132)
     }
 
-    private var recent: some View {
-        let records = model.journal.state.records
-        let tasks = model.conversations.sorted {
-            (records[$0.id]?.granted ?? .distantPast) > (records[$1.id]?.granted ?? .distantPast)
-        }
-        let represented = Set(tasks.compactMap { records[$0.id]?.poolID })
-        let active = model.journal.state.guards.values
-            .filter { !represented.contains($0.poolID) }
-            .sorted { $0.granted > $1.granted }
-            .prefix(max(0, 3 - tasks.count))
-        let history = days.reversed().filter { ($0.guardsStarted ?? 0) > 0 || ($0.guardsStopped ?? 0) > 0 }
-            .prefix(max(0, 3 - tasks.count - active.count))
-        return VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text("最近守护")
-                Spacer()
-            }
-            if tasks.isEmpty && active.isEmpty && history.isEmpty { placeholder("暂无守护记录") }
-            ForEach(tasks.prefix(3)) { item in
-                Button {
-                    model.push(.task(item.id))
-                } label: {
-                    HStack(spacing: 9) {
-                        RoundedRectangle(cornerRadius: 3).fill(Color.ink.opacity(item.status.needsPerson ? 0.9 : 0.38))
-                            .frame(width: 5, height: 30)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(item.title).font(.label(13))
-                            HStack(spacing: 5) {
-                                Text(item.status.shortLabel)
-                                Spacer(minLength: 0)
-                                if let start = records[item.id]?.granted {
-                                    if let meter = records[item.id]?.meter {
-                                        Text(duration(meter.duration))
-                                    } else {
-                                        Text(start, format: .dateTime.month(.twoDigits).day().hour().minute())
-                                            .environment(\.timeZone, TimeZone(secondsFromGMT: 0)!)
-                                    }
-                                }
-                            }.font(.system(size: 11)).foregroundStyle(Color.caption)
-                        }
-                    }.lineLimit(1).frame(height: 40).contentShape(Rectangle())
-                }.buttonStyle(.plain).longTip(item.title + " · " + item.status.label)
-            }
-            ForEach(Array(active)) { binding in
-                if let pool = model.book.pool(binding.poolID) {
-                    Button { model.openPoolEnvironment(pool.id) } label: {
-                        recentRow(pool.name, detail: model.codexStatus(pool).label)
-                    }.buttonStyle(.plain)
-                }
-            }
-            ForEach(Array(history), id: \.day) { day in
-                recentRow(dateLabel(day), detail: "启动 \(day.guardsStarted ?? 0) 次 · 停止 \(day.guardsStopped ?? 0) 次")
-            }
-        }
+    private var openIcon: some View {
+        Image(systemName: "arrow.up.right")
+            .font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.muted)
+            .frame(width: 26, height: 26).background(Color.subtle, in: Circle())
+            .accessibilityHidden(true)
     }
 
-    private func recentRow(_ title: String, detail: String) -> some View {
-        HStack(spacing: 9) {
-            RoundedRectangle(cornerRadius: 3).fill(Color.ink.opacity(0.38)).frame(width: 5, height: 30)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.label(13))
-                Text(detail).font(.system(size: 11)).foregroundStyle(Color.caption)
-            }
-            Spacer(minLength: 0)
-        }.lineLimit(1).frame(height: 40).contentShape(Rectangle())
+    private func eventCard<Content: View>(_ scope: EventScope, count: Int, @ViewBuilder content: () -> Content) -> some View {
+        Button { model.push(.events(scope, range)) } label: {
+            content().contentShape(RoundedRectangle(cornerRadius: 25))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("打开" + scope.title + "明细")
+        .accessibilityValue("近 \(range) 天，共 \(count) 次")
+        .accessibilityIdentifier("statistics." + scope.rawValue)
     }
 
     private func ring(_ days: [ReviewDay], compact: Bool) -> some View {
@@ -162,7 +107,7 @@ struct StatisticsPage: View {
         let names = ["额度中断", "等待审批", "等待回答", "异常事件"]
         let sum = counts.reduce(0, +)
         return VStack(alignment: .leading) {
-            Text("事件分布")
+            HStack { Text("事件分布"); Spacer(); openIcon }.frame(height: 21)
             HStack(spacing: compact ? 12 : 20) {
                 EventRing(counts: counts, compact: compact, animate: !model.snapshot && sum > 0)
                     .longTip(zip(names, counts).map { "\($0): \($1) 次" }.joined(separator: "\n"))
@@ -195,7 +140,7 @@ struct StatisticsPage: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(showTime ? duration(total.seconds) : total.tokens?.formatted() ?? "—").font(.figure(26, .semibold))
                 let samples = days.filter { $0.usage?.tokens != nil }.count
-                Text(showTime ? "按任务累加" : samples == 0 ? "尚无会话用量" : "Codex 估算 · \(samples) 天有回传")
+                Text(showTime ? "按任务累加" : samples == 0 ? "尚无会话用量" : "会话估算 · \(samples) 天有记录")
                     .font(.label(12)).foregroundStyle(Color.caption)
             }
             bars(days, values: days.map { showTime ? $0.usage?.seconds : $0.usage?.tokens }, light: false)
@@ -236,11 +181,11 @@ struct StatisticsPage: View {
                 )
                 ForEach(points.indices, id: \.self) { i in
                     Circle().fill(ChartInk.lilac).frame(width: 5, height: 5).position(points[i])
-                        .longTip("\(dateLabel(days[i])) · 续跑 \(values[i]) 次")
+                        .longTip("\(days[i].utcLabel) · 续跑 \(values[i]) 次")
                 }
             }.padding(.top, 8)
             HStack {
-                Text(dateLabel(days[0])); Spacer(); Text(dateLabel(days[days.count - 1]))
+                Text(days[0].utcLabel); Spacer(); Text(days[days.count - 1].utcLabel)
             }.font(.figure(11))
         }.foregroundStyle(Color.ink)
     }
@@ -248,7 +193,7 @@ struct StatisticsPage: View {
     private func bars(_ days: [ReviewDay], values: [Int?], light: Bool) -> some View {
         let clean = values.map { $0 ?? 0 }
         let peak = CGFloat(max(1, clean.max() ?? 0))
-        let labels = days.map { dateLabel($0) }
+        let labels = days.map(\.utcLabel)
         return GeometryReader { geo in
             ZStack(alignment: .bottom) {
                 HStack(alignment: .bottom, spacing: light ? 4 : 9) {
@@ -265,20 +210,9 @@ struct StatisticsPage: View {
         }
     }
 
-    private func dateLabel(_ day: ReviewDay) -> String {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let date = Date(timeIntervalSince1970: Double(day.day * 86400))
-        return String(format: "%d/%02d", calendar.component(.month, from: date), calendar.component(.day, from: date))
-    }
-
     private func duration(_ seconds: Int) -> String {
         if seconds < 60 { return "\(seconds) 秒" }
         if seconds < 3600 { return "\(seconds / 60) 分钟" }
         return "\(seconds / 3600) 小时 \(seconds / 60 % 60) 分"
-    }
-
-    private func placeholder(_ text: String) -> some View {
-        Text(text).font(.label(13)).foregroundStyle(Color.caption).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

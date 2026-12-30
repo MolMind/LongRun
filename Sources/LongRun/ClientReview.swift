@@ -20,27 +20,14 @@ extension PanelReview {
         model.book.accounts = [linked, login, empty, stale, eligible, other]
         model.window = empty.id
         model.windowPoolID = pool.id
-        let native = Endpoint(instance: UUID(), pid: 0, socketID: UUID(), desktop: 1, launched: time,
-                              poolID: pool.id, environmentID: pool.environmentID)
-        var otherPool = native
-        otherPool.environmentID = UUID()
-        guard try model.nativePeer(for: eligible, running: { $0 == empty.id ? native : nil })?.0.id == empty.id,
-              try model.nativePeer(for: eligible, running: { $0 == empty.id ? otherPool : nil }) == nil
-        else { throw Failure("native window must belong to the exact pool environment") }
-        let controlled = Endpoint(instance: UUID(), pid: 2, socketID: UUID(), desktop: 1, launched: time,
-                                  poolID: pool.id, environmentID: pool.environmentID)
-        do {
-            _ = try model.nativePeer(for: eligible, running: { $0 == empty.id ? controlled : nil })
-            throw Failure("managed peer should be protected")
-        } catch CodexIssue.instanceBusy {}
-        do {
-            _ = try model.nativePeer(for: eligible, running: { $0 == empty.id || $0 == login.id ? native : nil })
-            throw Failure("ambiguous native peers")
-        } catch CodexIssue.instanceBusy {}
+        guard try model.launchPool(for: eligible, managed: false) == nil,
+              try model.launchPool(for: empty, managed: false) == nil,
+              try model.launchPool(for: empty, managed: true)?.environmentID == pool.environmentID
+        else { throw Failure("account launch must keep its own home while guard uses the pool") }
         let ids = Set(model.book.accounts.map(\.id))
         guard model.operations(for: .account(linked.id)) == [.webLogin, .removeAccount],
-            model.operations(for: .account(login.id)) == [.signIn, .removeAccount],
-            model.operations(for: .account(eligible.id)) == [.switchMain, .removeAccount],
+            model.operations(for: .account(login.id)) == [.signIn, .autoLogin, .webCredentials, .removeAccount],
+            model.operations(for: .account(eligible.id)) == [.switchMain, .autoLogin, .webCredentials, .removeAccount],
             model.accountStatus(empty) == "额度用尽", model.accountStatus(linked) == "本机只读",
             model.orderedMembers(pool.id).first?.id == eligible.id,
             model.guardOrder(in: pool.id, verified: ids, preferred: empty.id, at: time) == [eligible]
@@ -100,11 +87,18 @@ extension PanelReview {
         model.busy = nil
         guard try await model.verifiedGuardCandidates(in: pool.id, replacing: recovered.id).first?.id == replacement.id
         else { throw Failure("rotation must prefer a healthy same-pool account") }
+        guard let binding = model.journal.state.guards[pool.id] else { throw Failure("missing source guard") }
+        let preparation = PreparedSpare(binding: binding, epoch: epoch, member: replacement, main: nil)
+        let members = model.guardMembers(in: pool.id)
+        guard preparation.candidate(for: binding, epoch: epoch, members: members, at: time + 5)?.id == replacement.id,
+              preparation.candidate(for: binding, epoch: UUID(), members: members, at: time + 5) == nil,
+              preparation.candidate(for: binding, epoch: epoch, members: members, at: time + 121) == nil
+        else { throw Failure("guard preparation is stale or crossed connections") }
         model.book.accounts.removeLast(2)
         do {
-            _ = try model.nativePeer(for: replacement, running: { $0 == recovered.id ? native : nil })
-            throw Failure("native peer on a guarded pool")
-        } catch CodexIssue.instanceBusy {}
+            _ = try model.launchPool(for: replacement, managed: false)
+            throw Failure("manual launch on a guarded pool")
+        } catch PoolIssue.apiGuardConflict {}
         let event = Observation(target: original.target, turn: "test-handoff", activity: .running, time: time)
         try model.applyHandoff(pool: pool.id, from: [original.target], to: replacement, host: "new", claiming: [event])
         guard let nextBinding = model.journal.state.guards[pool.id], let newTarget = model.conversations.first?.target
@@ -114,13 +108,18 @@ extension PanelReview {
             _ = try model.journal.state.checkRotationClaims([replay], binding: nextBinding)
             throw Failure("handoff allowed duplicate continuation")
         } catch PoolIssue.outdated {}
-        print("PASS scoped native switch, guarded peers, ambiguous windows and one-shot handoff")
+        print("PASS account homes, guarded pools and one-shot handoff")
         guard model.conversations.last == unrelated, model.conversations[0].target.account == replacement.account,
             model.journal.state.records[original.id] == nil else { throw Failure("handoff leaked across pools") }
         try model.recordReadFailure(CodexIssue.identity, for: recovered, epoch: epoch, at: time + 4)
         guard model.accountStatus(model.book.accounts[4]) == "需要登录",
             model.accountQuota(model.book.accounts[4]).isEmpty else { throw Failure("identity failure shown as cache") }
+        model.rotationChecks[pool.id] = .distantFuture
+        model.rotationNotes[pool.id] = "uncertain"
+        model.preparedSpares[pool.id] = preparation
         model.revokeCodex(pool.id)
+        guard model.rotationChecks[pool.id] == nil, model.rotationNotes[pool.id] == nil,
+              model.preparedSpares[pool.id] == nil else { throw Failure("guard revocation retained rotation state") }
         model.beginGuard()
         model.selectMainCodex()
         guard model.current == .scope, model.selectedMainCodex, model.selectedCodexID == nil,
@@ -185,7 +184,58 @@ extension PanelReview {
         print("PASS email labels, isolated retries, identity loss, fresh guard selection, no sign-in and scoped handoff")
     }
 
+    static func checkLoginRecovery() async throws {
+        let model = try PanelModel(demo: true)
+        model.load(.empty)
+        model.addAccount()
+        model.push(.webCredentials(nil))
+        let login = try WebLogin(email: "fixture@example.com", password: "fixture-password",
+                                 verification: "012345", allowTemporary: true)
+        try model.authorizeWebLogin(login)
+        await model.operation?.value
+        guard model.current == .home, let added = model.book.accounts.first, added.openLoginOnExpiry == true,
+              !String(decoding: try JSONEncoder().encode(model.book), as: UTF8.self).contains("fixture-password")
+        else { throw Failure("password route storage") }
+        model.addAccount()
+        model.push(.webCredentials(nil))
+        try model.authorizeWebLogin(login)
+        await model.operation?.value
+        guard model.current == .home, model.book.accounts.count == 1,
+              model.book.accounts.first?.id == added.id else { throw Failure("matched login must reuse original ID") }
+        model.operationMenu = .account(added.id)
+        model.runOperation(.webCredentials, on: .account(added.id))
+        guard model.current == .webCredentials(added.id) else { throw Failure("password editor") }
+        model.forgetWebLogin(added)
+        guard model.current == .home, model.book.accounts.first?.openLoginOnExpiry == false
+        else { throw Failure("forget credentials") }
+        model.load(.empty)
+        model.addAccount()
+        model.signIn(openOnExpiry: true)
+        await model.operation?.value
+        let original = model.book.accounts[0]
+        let epoch = model.connectionEpoch
+        guard original.openLoginOnExpiry == true else { throw Failure("login recovery opt-in") }
+        try model.recordReadFailure(CodexIssue.timeout, for: original, epoch: epoch, at: model.now)
+        guard model.expiredLogins.isEmpty else { throw Failure("network error requested login") }
+        try model.recordReadFailure(CodexIssue.login, for: original, epoch: epoch, at: model.now)
+        model.addAccount()
+        model.recoverExpiredLogin()
+        guard model.expiredLogins.contains(original.id), model.operation == nil else { throw Failure("covered dialog") }
+        model.back()
+        model.recoverExpiredLogin()
+        await model.operation?.value
+        let restored = model.book.accounts[0]
+        guard model.book.accounts.count == 1, restored.id == original.id, !restored.needsLogin,
+              !restored.readFailed, model.expiredLogins.isEmpty else { throw Failure("login recovery") }
+        try model.recordReadFailure(CodexIssue.identity, for: restored, epoch: epoch, at: model.now)
+        guard model.expiredLogins.isEmpty else { throw Failure("identity mismatch requested login") }
+        model.operationMenu = .account(original.id)
+        model.runOperation(.autoLogin, on: .account(original.id))
+        guard model.book.accounts[0].openLoginOnExpiry == false else { throw Failure("login recovery opt-out") }
+    }
+
     static func checkClient() async throws {
+        try await checkLoginRecovery()
         let model = try PanelModel(demo: true)
         model.load(.overview)
         guard let task = model.visibleTasks.first,

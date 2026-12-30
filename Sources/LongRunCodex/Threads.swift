@@ -9,8 +9,7 @@ package struct LiveThread: Sendable {
     package let created: Date
     package var recent: Date
     package var usageOnly = false
-    package var usageQueried = false
-    package var totalTokens: Int?
+    package var usage: ThreadUsage?
 
     package init(title: String, observation: Observation, created: Date, directory: String = "") {
         self.project = directory.split(separator: "/").last.map(String.init) ?? "其他项目"
@@ -55,6 +54,18 @@ enum ThreadDecoder {
         return PrivateFiles.fingerprint(cwd) == target.workspace
     }
 
+    static func authorizationFailureEnd(_ turn: JSON) -> Date? {
+        guard turn["status"] as? String == "failed",
+              (turn["error"] as? JSON)?["codexErrorInfo"] as? String == "unauthorized",
+              let end = turn["completedAt"] as? Double, end.isFinite, end > 0 else { return nil }
+        return Date(timeIntervalSince1970: end)
+    }
+
+    static func idleWithoutFlags(_ status: JSON) -> Bool {
+        status["type"] as? String == "idle"
+            && (status["activeFlags"] == nil || (status["activeFlags"] as? [String])?.isEmpty == true)
+    }
+
     static func activity(_ status: JSON, turn: JSON) -> Activity {
         switch status["type"] as? String {
         case "active":
@@ -91,17 +102,46 @@ enum ThreadDecoder {
     }
 }
 
+package struct ThreadUsage: Sendable {
+    package let total: Int?
+    package let source: UsageSource
+
+    package init(_ total: Int?, source: UsageSource) {
+        self.total = total
+        self.source = source
+    }
+}
+
 extension CodexChannel {
-    func usageSample(in observations: [Observation], cursors: [String: UsageCursor]?) -> Observation? {
-        guard let cursors else { return nil }
+    func usageSamples(in observations: [Observation], cursors: [String: UsageCursor]?, home: URL?) async -> [String: ThreadUsage] {
+        guard let cursors else { return [:] }
         let now = Date()
-        return observations.compactMap { observation -> (Observation, Date)? in
+        let due = observations.compactMap { observation -> (Target, Date)? in
             let target = observation.target
             guard let cursor = cursors[target.id] ?? cursors[target.windowUsageID] else {
-                return (observation, .distantPast)
+                return (target, .distantPast)
             }
-            return cursor.queryPriority(for: observation, at: now).map { (observation, $0) }
-        }.min { $0.1 < $1.1 }?.0
+            return cursor.queryPriority(for: observation, at: now).map { (target, $0) }
+        }.sorted { $0.1 < $1.1 }.prefix(32).map(\.0)
+        guard !due.isEmpty else { return [:] }
+        var samples = [String: ThreadUsage]()
+        if let home {
+            let totals = await Task.detached(priority: .utility) { IndexedUsage.read(due, in: home) }.value
+            samples = totals.mapValues { ThreadUsage($0, source: .index) }
+        }
+        // Limit the optional API to one fallback. A transiently busy index
+        // should not force a new baseline.
+        var requested = false
+        for target in due where samples[target.id] == nil {
+            let cursor = cursors[target.id] ?? cursors[target.windowUsageID]
+            if cursor?.permitsEstimate(at: now) == false {
+                samples[target.id] = ThreadUsage(nil, source: .index)
+            } else if !requested {
+                requested = true
+                samples[target.id] = ThreadUsage(await readUsage(for: target), source: .estimate)
+            }
+        }
+        return samples
     }
 
     func readUsage(for target: Target) async -> Int? {
@@ -128,7 +168,7 @@ extension CodexChannel {
 
     func observeThreads(_ account: Profile, environment: Target.Environment, host: String, launch: Date,
                         receipts: [String: UUID], usage: [String: UsageCursor]?, tracked: Set<Target>,
-                        requireIdleQueues: Bool) async throws -> [LiveThread] {
+                        requireIdleQueues: Bool, usageHome: URL? = nil, guardGranted: Date? = nil) async throws -> [LiveThread] {
         let identity = try await identity()
         guard identity.owner == account.owner, let workspace = identity.workspace,
             PrivateFiles.fingerprint(workspace) == account.account
@@ -169,10 +209,16 @@ extension CodexChannel {
                     ])
                 guard let turn = (page["data"] as? [JSON])?.first, let turnID = turn["id"] as? String else { continue }
                 var activity = ThreadDecoder.activity(status, turn: turn)
+                let priorLoginFailure: Bool
+                if environment == .daily, let grant = guardGranted, let end = ThreadDecoder.authorizationFailureEnd(turn) {
+                    priorLoginFailure = end.timeIntervalSince1970 >= created && end < grant && grant <= Date()
+                } else {
+                    priorLoginFailure = false
+                }
                 // A state-db listing may lag the live turn. Never infer execution
                 // from inProgress alone, since the thread may be awaiting approval.
                 var liveStatus = status
-                if !usageOnly && (activity == .exhausted(willRetry: false, terminal: true) ||
+                if !usageOnly && (priorLoginFailure || activity == .exhausted(willRetry: false, terminal: true) ||
                     status["type"] as? String == "notLoaded" ||
                     (activity == .unknown && turn["status"] as? String == "inProgress")) {
                     let metadata = try await request("thread/read", ["threadId": id, "includeTurns": false])
@@ -187,10 +233,15 @@ extension CodexChannel {
                 if activity == .activeUnverified, (liveStatus["activeFlags"] as? [String])?.isEmpty == true,
                    turn["status"] as? String == "inProgress" { activity = .running }
                 var input = Observation.Input.unavailable
-                if requireIdleQueues || activity == .exhausted(willRetry: false, terminal: true) {
+                let idleFailure = priorLoginFailure && ThreadDecoder.idleWithoutFlags(liveStatus)
+                if requireIdleQueues || idleFailure || activity == .exhausted(willRetry: false, terminal: true) {
                     let queue = try? await request("thread/queue/list", ["threadId": id, "limit": 1])
                     if requireIdleQueues, (queue?["data"] as? [Any])?.isEmpty != true { throw CodexIssue.ownership }
                     if let data = queue?["data"] as? [Any], !data.isEmpty { input = .queued }
+                    if idleFailure, (queue?["data"] as? [Any])?.isEmpty == true {
+                        input = .clear
+                        activity = .priorAuthorizationFailure
+                    }
                 }
                 let sample = Observation(
                     target: target, turn: turnID, activity: activity,
@@ -204,11 +255,9 @@ extension CodexChannel {
                 result[result.count - 1].recent = Date(timeIntervalSince1970: thread["recencyAt"] as? Double ?? thread["updatedAt"] as? Double ?? created)
             }
         }
-        // At most one optional read per pass, after window and account checks.
-        if let sample = usageSample(in: result.map(\.observation), cursors: usage),
-           let i = result.firstIndex(where: { $0.observation.target == sample.target }) {
-            result[i].usageQueried = true
-            result[i].totalTokens = await readUsage(for: sample.target)
+        if usage != nil {
+            let samples = await usageSamples(in: result.map(\.observation), cursors: usage, home: usageHome)
+            for i in result.indices { result[i].usage = samples[result[i].observation.target.id] }
         }
         guard try await self.identity() == identity else { throw CodexIssue.identity }
         return result.sorted { $0.created < $1.created }
@@ -221,17 +270,17 @@ extension CodexConnection {
         guard let launch = endpoint.launched, endpoint.desktop != nil else { throw CodexIssue.ownership }
         return try await observeThreads(account, environment: .isolated(profile.id), host: endpoint.instance.uuidString,
                                         launch: launch, receipts: receipts, usage: usage, tracked: tracked,
-                                        requireIdleQueues: requireIdleQueues)
+                                        requireIdleQueues: requireIdleQueues, usageHome: profile.home)
     }
 }
 
 extension Accounts {
     package func observeMain(_ account: Profile, requireIdle: Bool = false, tracked: Set<Target> = [],
-                             usage: [String: UsageCursor]? = nil) async throws -> [LiveThread] {
+                             usage: [String: UsageCursor]? = nil, guardGranted: Date? = nil) async throws -> [LiveThread] {
         try await localChannel(history: true, switching: false, proxy: true) { channel in
             try await channel.observeThreads(account, environment: .daily, host: PrivateFiles.fingerprint("local", account.owner),
                                              launch: .distantPast, receipts: [:], usage: usage, tracked: tracked,
-                                             requireIdleQueues: requireIdle)
+                                             requireIdleQueues: requireIdle, usageHome: Self.dailyHome, guardGranted: guardGranted)
         }
     }
 

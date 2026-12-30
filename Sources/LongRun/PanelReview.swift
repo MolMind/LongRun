@@ -45,8 +45,7 @@ import LongRunCodex
         try model.reconcile(list, account: a, instance: instance)
         guard model.conversations.isEmpty, model.guardCandidates.count == 2, model.projectGroups.first?.name == "LongRun" else { throw Failure("implicit grant") }
         var usage = item(other, .running)
-        usage.usageQueried = true
-        usage.totalTokens = 42
+        usage.usage = ThreadUsage(42, source: .index)
         try model.reconcile([usage], account: a, instance: instance, launched: now - 600)
         guard model.journal.state.records.isEmpty,
               model.journal.state.review.last?.usage?.tokens == 42,
@@ -218,6 +217,8 @@ import LongRunCodex
     }
 
     static func verify() async throws {
+        try await checkSettings()
+        try checkStatistics()
         try await checkPairingExpiry()
         try checkReconciliation()
         try await checkGuardAccounts()

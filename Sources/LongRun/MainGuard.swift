@@ -31,8 +31,7 @@ extension PanelModel {
         let pool = binding.poolID
         let targets = journal.state.records.values.filter { $0.poolID == pool }.map(\.target)
         try applyHandoff(pool: pool, from: targets, to: choice, host: PrivateFiles.fingerprint("local", choice.owner))
-        rotationNotes[pool] = nil
-        rotationChecks[pool] = nil
+        resetRotation(pool)
     }
 
     func refreshMainTurns() {
@@ -55,7 +54,7 @@ extension PanelModel {
                         selectedPoolID = pool
                     }
                 }
-                let rows = try await accounts.runningMainTurns()
+                let rows = try await accounts.runningMainTurns(guardDiscovery: changingMain == nil && detectedMainPool != nil)
                 guard current == .scope, selectedMainCodex else { return }
                 mainTurns = rows
                 if rows.isEmpty { mainTurnHint = "当前没有运行中的会话。" }
@@ -117,8 +116,7 @@ extension PanelModel {
         recognizedMain = nil
         mainTurns = []
         selectedTurns = []
-        rotationNotes[pool] = nil
-        rotationChecks[pool] = nil
+        resetRotation(pool)
         selectedMainCodex = false
         selectedPoolID = nil
         home()
@@ -161,11 +159,17 @@ extension PanelModel {
         }
         let threads: [LiveThread]
         do {
-            threads = try await accounts.observeMain(profile, usage: journal.state.usageCursors)
+            let urgent = profile.current(at: Date())?.lowForGuard == true
+            threads = try await accounts.observeMain(profile, usage: urgent ? nil : journal.state.usageCursors,
+                                                     guardGranted: binding.granted)
         } catch {
             // With no live daemon only read recent desktop activity. History
             // cannot establish that all queues are idle enough to switch.
             guard valid() else { return }
+            if let issue = error as? CodexIssue, issue == .login,
+               await failoverCredentialLoss(profile, pool: poolID, epoch: epoch) {
+                return
+            }
             if profile.current(at: Date())?.lowForGuard == true {
                 rotationNotes[poolID] = "额度 ≤ 2%，主窗口实时连接不可用，请恢复守护。"
             }
@@ -195,6 +199,14 @@ extension PanelModel {
         guard valid() else { return }
         do {
             try reconcile(threads, account: profile, instance: nil, main: binding)
+            if profile.current(at: Date())?.lowForGuard == true,
+               journal.state.rotationTargets(pool: poolID, observed: threads.map(\.observation)) == nil,
+               let endpoint = Desktop.mainEndpoint() {
+                // Missing rows can be old closed tabs. Only the complete live
+                // inventory can distinguish them from a failed thread read.
+                try await refreshUnloadedMain(binding, profile: profile, endpoint: endpoint)
+                guard valid(), Desktop.mainEndpoint() == endpoint else { return }
+            }
             _ = await rotateGuard(pool, source: profile, endpoint: nil, threads: threads)
         } catch { if valid() { failure(error) } }
     }

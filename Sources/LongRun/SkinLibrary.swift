@@ -232,7 +232,7 @@ private final class SkinProgress: NSObject, URLSessionDownloadDelegate {
         }
         if let fixtures {
             // Only the offline demo fixtures use this key. Network catalogs keep their own trust root.
-            let fixtureKey = Data(base64Encoded: "U2RfpAVJKBHBJcW4IsAUKjz+KbYNS/9liDYLaRehL28=")!
+            let fixtureKey = Data(base64Encoded: "gLfQ6riicYglnLfCOAoB/ApAgJcczLA8Q8rxEBiBt94=")!
             catalog =
                 (try? SkinItem.catalog(Data(contentsOf: fixtures.appending(path: "fixtures.json")), keyData: fixtureKey))
                 ?? []

@@ -235,6 +235,20 @@ extension PanelReview {
         guard model.panelOpacity == savedOpacity else { throw Failure("menu changed desktop opacity") }
         model.panelOpacity = 1
         try await checkDesktopSummary(model)
+        try await click(44, 721)
+        guard model.operationMenu == .more else { throw Failure("sidebar settings") }
+        try await click(173, 598)
+        guard model.launchAtLogin, model.operationMenu == .more else { throw Failure("login switch") }
+        try await click(173, 634)
+        guard model.notificationsEnabled, model.operationMenu == .more else { throw Failure("notifications switch") }
+        model.operationSelection = .notify
+        try await key(" ", code: 49)
+        guard !model.notificationsEnabled, model.operationMenu == .more else { throw Failure("switch keyboard") }
+        try await click(81, 562)
+        guard model.operationMenu == nil, model.message?.contains("在线更新") == true
+        else { throw Failure("manual update check in offline demo") }
+        model.message = nil
+        print("PASS sidebar settings, native switches, keyboard and manual update check")
         try await click(389, 380)
         guard model.current == .home, model.page == .tasks else { throw Failure("empty guard page") }
         try await key("n", code: 45, command: true)
@@ -340,7 +354,7 @@ extension PanelReview {
         }
         try await click(1124, 61)
         guard !model.skins.enabled else { throw Failure("restore default skin") }
-        for (id, seconds) in [("Kon", 7.0), ("Makima", 6.0)] {
+        for (id, seconds) in [("Kon", 7.0), ("Makima", 6.0), ("Blossom", 6.5)] {
             model.skins.openID(id)
             guard let item = model.skins.selectedItem, item.template == .video, item.duration == seconds,
                 model.skins.library.installedCover(item)?.isValid == true,
@@ -370,7 +384,7 @@ extension PanelReview {
             model.skins.apply()
         }
         model.skins.showingDetails = false
-        print("PASS Kon and Makima video skins, playback, pause, resume and independent settings")
+        print("PASS Kon, Makima and Blossom video skins, playback, pause, resume and independent settings")
         print("PASS skin renderer, preview resources and application controls")
         try await key("4", code: 21, command: true)
         guard model.page == .statistics else { throw Failure("statistics shortcut") }
@@ -410,7 +424,7 @@ extension PanelReview {
         guard model.page == .accounts else { throw Failure("sidebar accounts") }
         try await click(1111, 71)
         guard model.current == .credentials else { throw Failure("add account") }
-        try await click(590, 306)
+        try await click(590, 265)
         await model.operation?.value
         try await settle()
         guard model.current == .home, model.book.accounts.count == 1, model.window == nil else {
@@ -436,17 +450,20 @@ extension PanelReview {
         try await click(334, 230)
         guard model.operationMenu == nil else { throw Failure("outside action menu") }
         try await click(1111, 71)
-        try await click(590, 418)
+        try await click(590, 389)
+        guard model.current == .webCredentials(nil) else { throw Failure("web credentials option") }
+        try await key("\u{1b}", code: 53)
+        try await click(590, 450)
         guard model.current == .importKey(json: true) else { throw Failure("JSON import option") }
         try await key("\u{1b}", code: 53)
-        try await click(590, 480)
+        try await click(590, 512)
         guard model.current == .importKey(json: false) else { throw Failure("API Key option") }
         try await click(688, 433)
         guard model.current == .home, model.book.accounts.last?.source == .apiKey else {
             throw Failure("demo key did not add")
         }
         try await click(1111, 71)
-        try await click(590, 354)
+        try await click(590, 326)
         await model.operation?.value
         try await settle()
         guard model.book.accounts.count == 3, model.current == .home else { throw Failure("web route") }
@@ -607,6 +624,38 @@ extension PanelReview {
         guard model.current == .scope else { throw Failure("compact Codex scope") }
         try await key("\u{1b}", code: 53)
         print("PASS B5 menu template, compact reset card and compact guard action")
+        model.load(.attention)
+        model.select(.statistics)
+        try await settle()
+        try await click(444, 160)
+        guard model.current == .events(.incidents, 7), model.eventListing.pages > 2, model.eventListing.page == 1,
+            model.eventListing.rows.allSatisfy({ $0.kind.incident })
+        else { throw Failure("incident card body and range") }
+        try await click(650, 476)
+        guard model.eventListing.page == 2 else { throw Failure("next event page") }
+        try await click(584, 476)
+        guard model.eventListing.page == 1 else { throw Failure("previous event page") }
+        try await click(718, 476)
+        guard model.eventListing.page == model.eventListing.pages else { throw Failure("last event page") }
+        try await click(516, 476)
+        guard model.eventListing.page == 1 else { throw Failure("first event page") }
+        try await click(733, 63)
+        guard model.current == .home, model.eventListing.rows.isEmpty else { throw Failure("close event details") }
+        try await click(611, 123)
+        guard model.current == .events(.incidents, 7) else { throw Failure("incident open icon") }
+        try await key("\u{1b}", code: 53)
+        try await click(454, 353)
+        guard model.current == .events(.distribution, 7), model.eventListing.counts[.approval] != nil
+        else { throw Failure("distribution card body") }
+        try await key("\u{1b}", code: 53)
+        try await click(814, 61)
+        try await click(611, 265)
+        guard model.current == .events(.distribution, 14),
+              model.eventListing.total == model.statisticsDays(14).reduce(0, { $0 + $1.eventCount })
+        else { throw Failure("distribution open icon and fourteen-day range") }
+        try await key("\u{1b}", code: 53)
+        guard model.current == .home else { throw Failure("event keyboard dismissal") }
+        print("PASS statistics cards, open icons, event pagination, 7/14 days and dismissal")
         print(
             "PASS guard cards, API pool, native shortcuts for creation, escape, return, navigation and undo, double-click zoom and restore, pool navigation and mock API risk confirmation"
         )

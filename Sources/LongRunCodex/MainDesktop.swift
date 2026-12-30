@@ -63,6 +63,16 @@ extension Desktop {
         } catch StorageError.busy { return false }
     }
 
+    /// On quit the renderer, socket and host lease disappear at different
+    /// times. Never replace a live unmanaged client on an automatic retry.
+    package static func waitForMainExit() async throws {
+        for _ in 0..<30 {
+            if try mainIdle() { return }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        guard try mainIdle() else { throw CodexIssue.instanceBusy }
+    }
+
     package static func showMain() async throws {
         if let main = try mainApplication() {
             // A denied foreground request says nothing about process ownership.

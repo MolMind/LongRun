@@ -83,7 +83,6 @@ import UserNotifications
             height: max(540, min(ClientWindow.initialSize.height, available.height - 30)))
         let client = ClientWindow(model: panel, size: size, updates: updates)
         self.client = client
-        panel.webLogin.host = client
         client.installMenus()
         panel.pinMenu = { [weak self] in self?.pinSummary() }
         panel.unpinMenu = { [weak self] in self?.returnToMenu() }
@@ -132,6 +131,7 @@ import UserNotifications
         }
         DispatchQueue.main.async { [weak self] in self?.openClient() }
         updates.showRequired = { [weak self] in
+            self?.model?.operationMenu = nil
             self?.returnToMenu()
             self?.openClient()
         }
@@ -150,16 +150,8 @@ import UserNotifications
                 guard let self, let task = self.model?.conversations.first(where: { $0.id == id }) else { return }
                 self.model?.visit(task)
             }
-            panel.requestNotifications = { [weak panel] in
-                Task {
-                    do {
-                        let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: [
-                            .alert
-                        ])
-                        panel?.flash(granted ? "已允许系统通知。" : "通知已关闭，可在系统设置中开启。")
-                    } catch { panel?.flash("无法开启通知，请检查系统设置。") }
-                }
-            }
+            panel.systemSettings = MacSettings()
+            panel.refreshSettings()
             notificationDelegate = handler
             UNUserNotificationCenter.current().delegate = handler
         }
@@ -192,6 +184,10 @@ import UserNotifications
                 try? await Task.sleep(for: .seconds(interval))
             }
         }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        model?.refreshSettings()
     }
 
     @objc private func codexChanged(_ note: Notification) {
@@ -400,7 +396,7 @@ import UserNotifications
     }
 
     private func post(_ notice: Notice, target: Target) {
-        guard notificationDelegate != nil, model?.demo == false else { return }
+        guard notificationDelegate != nil, model?.demo == false, !MacSettings.muted else { return }
         let text: String
         switch notice {
         case .approval: text = "一条对话需要你审批。"
@@ -414,7 +410,7 @@ import UserNotifications
         Task {
             let center = UNUserNotificationCenter.current()
             let status = await center.notificationSettings().authorizationStatus
-            guard status == .authorized || status == .provisional else { return }
+            guard status.allowsNotifications, !MacSettings.muted else { return }
             let content = UNMutableNotificationContent()
             content.title = "LongRun"
             content.body = text
@@ -433,6 +429,6 @@ final class NotificationHandler: NSObject, UNUserNotificationCenterDelegate, Sen
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async
         -> UNNotificationPresentationOptions
     {
-        [.banner, .list]
+        MacSettings.muted ? [] : [.banner, .list]
     }
 }

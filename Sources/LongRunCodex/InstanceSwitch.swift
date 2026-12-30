@@ -1,6 +1,28 @@
 import AppKit
 import LongRunCore
 
+/// Short-lived evidence for stopping at the quota threshold. Never stored on
+/// disk. Login mutation still goes through the full switch transaction.
+package struct MainRotationPreparation {
+    let endpoint: Endpoint
+    let sourceID: UUID
+    let destinationID: UUID
+    let revision: String
+    let checked: Date
+    let mode: String
+    let sourceDigest: String
+    let destinationDigest: String
+    let model: String?
+
+    func matches(from source: Profile, to next: Profile, endpoint: Endpoint, installation: String,
+                 sourceDigest: String?, destinationDigest: String?, at now: Date) -> Bool {
+        self.endpoint == endpoint && sourceID == source.id && destinationID == next.id &&
+            source.poolID != nil && source.poolID == next.poolID && source.account != next.account &&
+            installation == revision && (0...120).contains(now.timeIntervalSince(checked)) &&
+            self.sourceDigest == sourceDigest && self.destinationDigest == destinationDigest
+    }
+}
+
 /// Tracks only the destination and a digest of the last known library copy.
 /// A refreshed login may flow back only after the official server confirms
 /// the same user and workspace. Never use a user-provided filesystem path.
@@ -57,6 +79,20 @@ struct LoginBinding: Codable, Equatable {
         }
     }
 
+    /// A launch may have completed before the guard journal was updated.
+    /// Adopt only an exact LongRun projection confirmed by both login readers.
+    package func recoveredMainMember(_ profiles: [Profile], replacing id: UUID, endpoint: Endpoint) async throws -> Profile? {
+        guard let projection = try LoginBinding.load().first(where: { $0.environment == nil }),
+              projection.id != id, let member = profiles.first(where: {
+                  $0.id == projection.id && $0.owner == projection.owner && $0.account == projection.account && $0.source == nil
+              }) else { return nil }
+        guard Desktop.mainEndpoint() == endpoint, let live = try await mainMember([member]),
+              try await matchesLogin(live, runtime: nil), !switchingInstance,
+              Desktop.mainEndpoint() == endpoint, try LoginBinding.load().contains(projection)
+        else { throw CodexIssue.mainIdentity }
+        return live
+    }
+
     /// An account row can refer to the currently running default instance.
     /// Never infer its identity just from an old PID or a persisted projection.
     package func activateMainIfCurrent(_ profile: Profile, recognized: Bool) async throws -> Bool {
@@ -83,6 +119,34 @@ struct LoginBinding: Codable, Equatable {
         try await localChannel(history: false, switching: false, proxy: false, runtime: runtime) { channel in
             try await channel.currentMainMember([profile]) != nil
         }
+    }
+
+    package func prepareMainRotation(from source: Profile, to next: Profile, endpoint: Endpoint) async throws -> MainRotationPreparation {
+        guard !switchingInstance, source.source == nil, next.source == nil, source.account != next.account,
+              source.poolID != nil, source.poolID == next.poolID, Desktop.mainEndpoint() == endpoint,
+              Desktop.running(next.id) == nil, try !LoginBinding.load().contains(where: { $0.id == next.id }),
+              active.insert(next.id).inserted else { throw CodexIssue.instanceBusy }
+        defer { active.remove(next.id) }
+        try await prepareControl()
+        let installation = try await install()
+        let (mode, model) = try await loginSettings(nil)
+        let current = try LoginStore.resolve(mode, home: Self.dailyHome)
+        let library = try ProfileHome(id: next.id, createIfMissing: false)
+        let store = LoginStore.keyring(library.home)
+        guard let original = try current.read(), let selected = try store.read(),
+              try await matchesLogin(source, runtime: nil) else { throw CodexIssue.credentialChanged }
+        try original.check(source)
+        try selected.check(next)
+        try await localChannel(history: false, switching: false, proxy: false, runtime: library) { channel in
+            guard try await channel.currentMainMember([next]) != nil else { throw CodexIssue.identity }
+            try await channel.checkModel(model)
+        }
+        guard !switchingInstance, Desktop.mainEndpoint() == endpoint, Desktop.running(next.id) == nil,
+              try current.read() == original, try store.read() == selected, try installation.isCurrent()
+        else { throw CodexIssue.credentialChanged }
+        return MainRotationPreparation(endpoint: endpoint, sourceID: source.id, destinationID: next.id,
+            revision: installation.revision, checked: Date(), mode: mode, sourceDigest: original.digest,
+            destinationDigest: selected.digest, model: model)
     }
 
     /// Keep quota and credit operations on the active credential store. A
@@ -176,7 +240,9 @@ struct LoginBinding: Codable, Equatable {
     /// The instance is stopped before mutation. Verify the new identity with
     /// a short-lived official reader before opening a window or starting work.
     private func switchInstance<T>(to profile: Profile, environment: UUID?, runtime: ProfileHome?,
-                                   expectedSource: Profile? = nil, beforeClose: () async throws -> Void, close: () async throws -> Void,
+                                   expectedSource: Profile? = nil, preparation: MainRotationPreparation? = nil,
+                                   stopPrepared: () async throws -> Void = {},
+                                   beforeClose: () async throws -> Void, close: () async throws -> Void,
                                    idle: () throws -> Bool, validate: () throws -> Void,
                                    launch: () async throws -> T) async throws -> T {
         try Task.checkCancellation()
@@ -201,6 +267,26 @@ struct LoginBinding: Codable, Equatable {
             }
         }
         else if !FileManager.default.fileExists(atPath: home.path) { try PrivateFiles.directory(home) }
+        // After a successful warm-up, stop the verified live turns before
+        // launching any slow credential readers. Recheck everything before
+        // closing the window, even when the fast path was available.
+        if let preparation, let expectedSource, runtime == nil, let endpoint = Desktop.mainEndpoint(),
+           !active.contains(expectedSource.id), Desktop.running(profile.id) == nil,
+           try !LoginBinding.load().contains(where: { $0.id == profile.id }),
+           let current = try? LoginStore.resolve(preparation.mode, home: home),
+           preparation.matches(from: expectedSource, to: profile, endpoint: endpoint, installation: installation.revision,
+                               sourceDigest: try current.read()?.digest, destinationDigest: try LoginStore.keyring(library.home).read()?.digest,
+                               at: Date()) {
+            let sameModel = try await localChannel(history: false, switching: false, proxy: true) { channel in
+                let info = try await channel.request("config/read", ["includeLayers": false])
+                guard let config = info["config"] as? JSON else { return false }
+                return config["model"] as? String == preparation.model
+            }
+            if sameModel && Desktop.mainEndpoint() == endpoint {
+                try validate()
+                try await stopPrepared()
+            }
+        }
         let (mode, model) = try await loginSettings(runtime)
         let destination = try LoginStore.resolve(mode, home: home)
         let entries = try LoginBinding.load()
@@ -268,6 +354,7 @@ struct LoginBinding: Codable, Equatable {
 @MainActor extension Accounts {
     package func switchMain(to profile: Profile, controlled: Bool, expected: Endpoint?, expectedApplication: NSRunningApplication? = nil,
                             expectedSource: Profile? = nil, rotation: [Observation]? = nil,
+                            preparation: MainRotationPreparation? = nil,
                             beforeClose: () async throws -> Void = {},
                             confirmIdle: () throws -> Void = {},
                             validate: () throws -> Void) async throws {
@@ -301,9 +388,16 @@ struct LoginBinding: Codable, Equatable {
             try await verifyMainAccount(profile)
             return
         }
-        try await switchInstance(to: profile, environment: nil, runtime: nil, expectedSource: expectedSource, beforeClose: {
+        var stopped = false
+        let warm = rotation?.contains(where: { $0.activity == .running }) == true ? preparation : nil
+        try await switchInstance(to: profile, environment: nil, runtime: nil, expectedSource: expectedSource,
+            preparation: warm, stopPrepared: {
+                guard try Desktop.mainApplication() == main, Desktop.mainEndpoint() == expected else { throw CodexIssue.mainChanged }
+                try await beforeClose()
+                stopped = true
+            }, beforeClose: {
             guard try Desktop.mainApplication() == main, Desktop.mainEndpoint() == expected else { throw CodexIssue.mainChanged }
-            try await beforeClose()
+            if !stopped { try await beforeClose() }
             if let expected {
                 try await localChannel(history: true, switching: false, proxy: true) { channel in
                     try await channel.verifyMainBeforeClose(rotation: rotation, source: expectedSource)

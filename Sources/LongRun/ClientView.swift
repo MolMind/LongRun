@@ -141,6 +141,7 @@ struct ClientView: View {
             OperationTrigger(model: model, target: .more) {
                 Image(systemName: "gearshape").font(.system(size: 18)).frame(width: 32, height: 32)
             }.frame(width: 52, height: short ? 36 : 52).padding(.bottom, 5)
+                .accessibilityIdentifier("sidebar.settings")
         }
     }
 

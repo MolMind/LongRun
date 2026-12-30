@@ -132,6 +132,7 @@ extension PanelModel {
                              host: PrivateFiles.fingerprint("local", current.owner), account: current.account,
                              accountID: current.id, at: grantTime, monitorOnly: monitoring)
         }
+        resetRotation(pool)
         recognizedMain = (app.processIdentifier, start, current.id, Date())
         mainTurns = []
         selectedTurns = []

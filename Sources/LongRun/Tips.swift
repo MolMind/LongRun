@@ -123,11 +123,15 @@ extension View {
 }
 
 enum OperationTip: Hashable {
-    case switchMain, renamePool, deletePool, removeAccount, stopGuard, signIn, webLogin, pin, returnToMenu
+    case autoLogin, webCredentials, switchMain, renamePool, deletePool, removeAccount, stopGuard, signIn, webLogin, pin, returnToMenu
     case resetKey, copyAddress, copyKey
-    case notify, quit, scene(DemoScenario), tasks(TaskFilter), accounts(AccountFilter)
+    case checkUpdates, launchAtLogin, notify, quit, scene(DemoScenario), tasks(TaskFilter), accounts(AccountFilter)
+    var isSwitch: Bool { self == .launchAtLogin || self == .notify }
+
     var title: String {
         switch self {
+        case .webCredentials: "账号密码与 2FA"
+        case .autoLogin: "失效时打开授权页"
         case .switchMain: "切换主窗口账号"
         case .renamePool: "重命名"
         case .deletePool: "删除资源池"
@@ -140,7 +144,9 @@ enum OperationTip: Hashable {
         case .resetKey: "重置密钥"
         case .copyAddress: "复制地址"
         case .copyKey: "复制密钥"
-        case .notify: "开启系统通知"
+        case .checkUpdates: "检查更新"
+        case .launchAtLogin: "开机自启"
+        case .notify: "系统通知"
         case .quit: "退出 LongRun"
         case .scene(let scene): scene.name
         case .tasks(let filter): filter.rawValue
@@ -150,18 +156,22 @@ enum OperationTip: Hashable {
 
     var text: String {
         switch self {
+        case .webCredentials: "保存、替换或删除此账号的自动登录凭据"
+        case .autoLogin: "自动续期失败后打开官方网页，已保存凭据时尝试自动登录"
         case .renamePool: "重命名资源池"
         case .deletePool: "删除资源池，账号移回未分配"
         case .webLogin: "为本机账号开通独立登录"
         case .stopGuard: "停止守护，保留原会话"
         case .resetKey: "重置后旧密钥立即失效"
         case .copyKey: "复制密钥，60 秒后自动清除"
+        case .launchAtLogin: "登录 Mac 时自动启动 LongRun"
         default: title
         }
     }
 
     var symbol: String {
         switch self {
+        case .webCredentials: "lock.shield"
         case .switchMain: "arrow.left.arrow.right"
         case .renamePool: "pencil"
         case .deletePool, .removeAccount: "trash"
@@ -171,9 +181,11 @@ enum OperationTip: Hashable {
         case .returnToMenu: "layers-selected"
         case .copyAddress, .copyKey: "doc.on.doc"
         case .resetKey: "key"
+        case .checkUpdates: "arrow.clockwise"
+        case .launchAtLogin: "power.circle"
         case .notify: "bell"
         case .quit: "power"
-        case .scene, .tasks, .accounts: "checkmark"
+        case .autoLogin, .scene, .tasks, .accounts: "checkmark"
         }
     }
 }

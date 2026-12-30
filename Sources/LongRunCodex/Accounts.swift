@@ -167,6 +167,20 @@ extension CodexConnection {
 }
 
 extension CodexChannel {
+    func refreshReading(_ account: Profile, requireModel: Bool) async throws -> (reading: Reading, email: String?) {
+        do { return try await verifiedReading(account, requireModel: requireModel) }
+        catch CodexIssue.login {
+            guard account.source == nil, !readOnly else { throw CodexIssue.login }
+            // Only the active Codex backend may rotate tokens. Retry once and
+            // recheck both user and workspace before publishing any reading.
+            let renewed = try await Identity(request("account/read", ["refreshToken": true]))
+            guard renewed.owner == account.owner,
+                  renewed.workspace.map({ PrivateFiles.fingerprint($0) == account.account }) ?? true
+            else { throw CodexIssue.identity }
+            return try await verifiedReading(account, requireModel: requireModel)
+        }
+    }
+
     func verifiedReading(_ account: Profile, requireModel: Bool) async throws -> (reading: Reading, email: String?) {
         let user = try await identity()
         guard user.owner == account.owner else { throw CodexIssue.identity }
@@ -362,10 +376,13 @@ extension CodexConnection {
             return (current, linked.email)
         }
         guard profile.source == nil else { throw CodexIssue.quota }
-        if let result = try await withProjectedLogin(profile, body: { channel in
-            try await channel.verifiedReading(profile, requireModel: model)
+        if let result = try await withProjectedLogin(profile, mutating: true, body: { channel in
+            try await channel.refreshReading(profile, requireModel: model)
         }) { return result }
-        return try await use(profile.id) { try await $0.checkedReading(profile, requireModel: model) }
+        return try await use(profile.id) { session in
+            guard session.profile.id == profile.id else { throw CodexIssue.ownership }
+            return try await session.refreshReading(profile, requireModel: model)
+        }
     }
 
     package enum Removal { case normal, local, unconfirmed }

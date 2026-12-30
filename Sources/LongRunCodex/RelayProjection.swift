@@ -219,7 +219,7 @@ import LongRunCore
         case .answer: return "waitingForDecision"
         case .running, .retrying, .reviewing, .activeUnverified: return "running"
         case .resting: return "idle"
-        case .stopped, .unknown, .offline: return "failed"
+        case .stopped, .unknown, .offline, .priorAuthorizationFailure, .authorizationFailure: return "failed"
         case .ended, .finished: return "completed"
         case .exhausted: return "quotaPaused"
         }

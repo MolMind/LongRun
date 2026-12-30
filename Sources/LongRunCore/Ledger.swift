@@ -117,6 +117,7 @@ package struct WatchState: Codable, Sendable, Equatable {
         updated.permitPhoneSwitch(binding.permitsPhoneSwitch)
         guards[pool] = updated
         for id in records.keys where records[id]?.poolID == pool {
+            finishSample(id)
             records[id]?.disconnect()
         }
     }
@@ -142,15 +143,77 @@ package struct WatchState: Codable, Sendable, Equatable {
         return targets
     }
 
+    package mutating func confirmUnloaded(in binding: CodexGuard, loaded: Set<String>) throws {
+        guard guards[binding.poolID] == binding, !binding.isMonitor else { throw PoolIssue.outdated }
+        for (id, record) in records where record.poolID == binding.poolID && !loaded.contains(record.target.thread) {
+            records[id]?.confirmUnloaded()
+        }
+    }
+
+    package mutating func acknowledgeRotationInterrupt(_ event: Observation, binding: CodexGuard) throws {
+        guard event.activity == .running, let record = records[event.target.id],
+              record.observedTurn == event.turn, record.status == .running,
+              record.failure == nil else { throw PoolIssue.outdated }
+        _ = try checkRotationClaims([event], binding: binding)
+        records[event.target.id]?.rotationInterrupt = event.turn
+    }
+
+    /// A stopped turn may be carried across a retry only if this guard had
+    /// its interrupt acknowledged. The live snapshot itself stays unchanged.
+    package func rotationContinuations(_ events: [Observation], binding: CodexGuard) -> [Observation] {
+        events.compactMap { event in
+            guard event.input != .queued, event.input != .editing,
+                  let record = records[event.target.id], record.failure?.intent == nil else { return nil }
+            let candidate: Observation
+            if event.activity == .stopped, record.rotationInterrupt == event.turn {
+                candidate = Observation(target: event.target, turn: event.turn, activity: .running, time: event.time)
+            } else if event.activity == .authorizationFailure {
+                guard record.matchesLoginFailure(event, in: binding) else { return nil }
+                candidate = event
+            } else {
+                guard event.requiresHandoff,
+                      event.activity == .running
+                        ? record.observedTurn == event.turn && record.status == .running
+                        : record.failure?.turn == event.turn else { return nil }
+                candidate = event
+            }
+            guard (try? checkRotationClaims([candidate], binding: binding)) != nil else { return nil }
+            return candidate
+        }
+    }
+
+    /// A closed client has no live turn to interrupt. Carry only a recorded
+    /// failure or acknowledged interruption, then recheck it on the new host.
+    package func disconnectedContinuations(_ binding: CodexGuard, at time: Date) -> [Observation] {
+        let events = records.values.compactMap { record -> Observation? in
+            guard record.poolID == binding.poolID else { return nil }
+            if let failure = record.disconnectedLoginFailure(at: time) { return failure }
+            switch record.status {
+            case .waiting, .missingProof, .disconnected, .cancelled, .running:
+                if let failure = record.failure {
+                    return Observation(target: record.target, turn: failure.turn,
+                        activity: .exhausted(willRetry: false, terminal: true), time: time)
+                }
+                if let turn = record.rotationInterrupt {
+                    return Observation(target: record.target, turn: turn, activity: .stopped, time: time)
+                }
+                return nil
+            default: return nil
+            }
+        }
+        return rotationContinuations(events, binding: binding)
+    }
+
     /// A manual stop is never an instruction to resume. Only the exact live
     /// turns in this snapshot may be interrupted by the handoff.
     package func canRotate(pool: ResourcePool, account: Profile, host: String, observed: [Observation], at now: Date, manualRecovery: Bool = false) -> Bool {
+        let expired = account.guardLoginExpired && (account.guardLoginExpiredAt ?? .distantFuture) <= now
         guard pool.mode == .codex, account.poolID == pool.id, account.source == nil,
             let binding = guards[pool.id], !binding.isMonitor, binding.accountID == account.id,
             binding.environmentID == pool.environmentID, (binding.environment == .isolated(account.id) || binding.environment == .daily),
             binding.host == host, binding.account == account.account,
-            account.current(at: now)?.lowForGuard == true,
-            manualRecovery || observed.contains(where: { $0.requiresHandoff }),
+            expired || account.current(at: now)?.lowForGuard == true,
+            manualRecovery || expired || !rotationContinuations(observed, binding: binding).isEmpty,
             Set(observed.map { $0.target.thread }).count == observed.count,
             Set(observed.map(\.target)).count == observed.count,
             rotationTargets(pool: pool.id, observed: observed) != nil
@@ -160,11 +223,22 @@ package struct WatchState: Codable, Sendable, Equatable {
             guard target.environment == binding.environment, target.host == binding.host,
                 target.account == binding.account, !event.turn.isEmpty,
                 event.activity.permitsRestart || event.activity == .running,
+                !expired || event.input == .clear,
                 event.input != .editing, event.input != .queued,
                 let record = records[target.id], record.poolID == pool.id, record.failure?.intent == nil,
                 record.status != .changed, record.status != .disconnected
             else { return false }
-            if event.activity == .running { return record.status == .running }
+            if event.activity == .running {
+                return record.status == .running && record.observedTurn == event.turn &&
+                    (try? checkRotationClaims([event], binding: binding)) != nil
+            }
+            if event.activity == .priorAuthorizationFailure {
+                return record.matchesPriorAuthorizationFailure(event, in: binding)
+            }
+            if event.activity == .authorizationFailure {
+                return expired && record.matchesLoginFailure(event, in: binding) &&
+                    (try? checkRotationClaims([event], binding: binding)) != nil
+            }
             if case .exhausted = event.activity {
                 guard case .waiting = record.status, record.failure?.turn == event.turn else { return false }
             }
@@ -268,6 +342,7 @@ package struct WatchState: Codable, Sendable, Equatable {
         for event in events {
             let target = event.target
             guard event.requiresHandoff, !event.turn.isEmpty, target.identified,
+                  event.activity != .authorizationFailure || records[target.id]?.matchesLoginFailure(event, in: binding) == true,
                   target.host == binding.host, target.account == binding.account,
                   target.environment == binding.environment, records[target.id]?.poolID == binding.poolID else {
                 throw PoolIssue.outdated

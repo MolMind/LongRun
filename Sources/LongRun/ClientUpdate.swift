@@ -99,7 +99,14 @@ private final class UpdateDownload: NSObject, URLSessionDownloadDelegate, Sendab
 
 @MainActor final class ClientUpdate: ObservableObject {
     enum Phase: Equatable {
-        case idle, checking, current, downloading(Double), verifying, ready, installing, failed(String)
+        case idle, checking, downloading(Double), verifying, ready, installing, failed(String)
+
+        func showsCard(required: Bool) -> Bool {
+            switch self {
+            case .idle, .checking: required
+            case .downloading, .verifying, .ready, .installing, .failed: true
+            }
+        }
     }
 
     @Published private(set) var phase: Phase = .idle
@@ -111,11 +118,13 @@ private final class UpdateDownload: NSObject, URLSessionDownloadDelegate, Sendab
     private var task: Task<Void, Never>?
     private var timer: Task<Void, Never>?
     private var hideTask: Task<Void, Never>?
+    private var manualCheck = false
     private var archive: URL?
     private var policy: ClientRelease?
     private static let policyKey = "LongRun.signedUpdatePolicy.v1"
     private static let installedKey = "LongRun.installedByUpdater.v1"
     var showRequired: (() -> Void)?
+    var checkFeedback: ((String) -> Void)?
 
     func consumeUpdateMarker() -> Bool {
         let saved = UserDefaults.standard.integer(forKey: Self.installedKey)
@@ -142,21 +151,34 @@ private final class UpdateDownload: NSObject, URLSessionDownloadDelegate, Sendab
         timer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
             while !Task.isCancelled {
-                self?.check()
+                self?.check(manual: false)
                 try? await Task.sleep(for: .seconds(6 * 3600))
             }
         }
     }
 
-    func check() {
-        guard enabled, task == nil, phase != .installing else { return }
+    func check(manual: Bool = true) {
+        guard enabled else {
+            if manual { checkFeedback?("当前版本未启用在线更新。") }
+            return
+        }
+        guard phase != .installing else { return }
+        if task != nil {
+            // A manual request can join an in-flight background check.
+            if manual && phase == .checking { manualCheck = true }
+            return
+        }
+        manualCheck = manual
         hideTask?.cancel()
         phase = .checking
         task = Task { [weak self] in await self?.fetchRelease() }
     }
 
     private func fetchRelease() async {
-        defer { task = nil }
+        defer {
+            task = nil
+            manualCheck = false
+        }
         do {
             guard let endpoint = ClientRelease.endpoint else { return }
             let manifest = try await UpdateDownload.fetch(endpoint.appending(path: "latest.json"), limit: 8192)
@@ -171,8 +193,8 @@ private final class UpdateDownload: NSObject, URLSessionDownloadDelegate, Sendab
             guard latest.build > build else {
                 discardArchive()
                 release = nil
-                phase = .current
-                hideStatus()
+                phase = .idle
+                if manualCheck { checkFeedback?("LongRun 已是最新版本。") }
                 return
             }
             if latest == release, archive != nil {
@@ -199,7 +221,13 @@ private final class UpdateDownload: NSObject, URLSessionDownloadDelegate, Sendab
                 phase = .ready
                 return
             }
-            phase = .failed((error as? UpdateFailure)?.errorDescription ?? "暂时无法连接更新服务。请稍后重试。")
+            let reason = (error as? UpdateFailure)?.errorDescription ?? "暂时无法连接更新服务。请稍后重试。"
+            if phase == .checking && !required {
+                phase = .idle
+                if manualCheck { checkFeedback?(reason) }
+                return
+            }
+            phase = .failed(reason)
             if !required { hideStatus() }
         }
     }
@@ -213,10 +241,7 @@ private final class UpdateDownload: NSObject, URLSessionDownloadDelegate, Sendab
 
     func dismiss() {
         guard !required else { return }
-        switch phase {
-        case .current, .failed: phase = .idle
-        default: break
-        }
+        if case .failed = phase { phase = .idle }
     }
 
     func install(restart: Bool = true) {

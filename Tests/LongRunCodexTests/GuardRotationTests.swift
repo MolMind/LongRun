@@ -54,7 +54,7 @@ import LongRunCore
                     .init(id: "weekly", minutes: 10080, remaining: quota, reset: nil)], allowed: true))
                 return p
             }
-            let a = profile(env, "A", exhausted ? 0 : 1.5)
+            let a = profile(env, "A", exhausted ? 0 : 2)
             let b = profile(other, "B", 85)
             let environment: Target.Environment = main ? .daily : .isolated(env.id)
             let source = RotationLink(monitor, user: "A")
@@ -93,10 +93,30 @@ import LongRunCore
             } catch { await probe.stop(); throw error }
             await probe.stop()
             var interrupted = false
-            try await source.stopForRotation(events, source: a, beforeInterrupt: { interrupted = true }, validate: {})
+            let binding = try #require(state.guards[pool.id])
+            try await source.stopForRotation(events, source: a, beforeInterrupt: { interrupted = true },
+                acknowledged: { try state.acknowledgeRotationInterrupt($0, binding: binding) }, validate: {})
             #expect(interrupted == !exhausted)
-            if main { try await source.verifyMainBeforeClose(rotation: events, source: a) }
-            try state.claimRotation(events, binding: #require(state.guards[pool.id]))
+            var latest = events
+            if window == .main {
+                // Recreate the controller after the server stopped the original
+                // turn, before any account mutation or continuation.
+                state = try JSONDecoder().decode(WatchState.self, from: JSONEncoder().encode(state))
+                latest = try await source.observeThreads(a, environment: environment, host: host, launch: .distantPast,
+                    receipts: [:], usage: nil, tracked: [], requireIdleQueues: false).map(\.observation)
+                let stopped = try #require(latest.first)
+                try #require(stopped.turn == event.turn && stopped.activity == .stopped)
+                state.records[stopped.target.id]?.observe(stopped)
+                try #require(state.canRotate(pool: pool, account: a, host: host, observed: latest, at: Date()))
+                try await source.stopForRotation(latest, source: a, beforeInterrupt: {
+                    Issue.record("interrupted the same turn twice")
+                }, validate: {})
+            }
+            if main { try await source.verifyMainBeforeClose(rotation: latest, source: a) }
+            let pending = state.rotationContinuations(latest, binding: binding)
+            try #require(pending.map(\.turn) == [event.turn])
+            try state.claimRotation(pending, binding: binding)
+            #expect(state.rotationContinuations(latest, binding: binding).isEmpty)
             service.hold = nil
             if window != .legacy {
                 let first = try #require(original)
@@ -119,8 +139,8 @@ import LongRunCore
                 try #require(try await link.isSignedOut())
                 let dest = RotationLink(link, user: "B")
                 defer { dest.close() }
-                if main { try await dest.resumeMain(events, to: b, validate: {}) }
-                else { try await dest.resumeGuard(events, to: b, validate: {}) }
+                if main { try await dest.resumeMain(pending, to: b, validate: {}) }
+                else { try await dest.resumeGuard(pending, to: b, validate: {}) }
                 for _ in 0..<100 where service.posts < 2 { try await Task.sleep(for: .milliseconds(30)) }
                 #expect(service.posts == 2)
                 let page = try await link.request("thread/turns/list", ["threadId": id, "limit": 2, "sortDirection": "desc", "itemsView": "full"])

@@ -35,13 +35,19 @@ package struct Target: Codable, Hashable, Sendable, Identifiable {
 
 package enum Activity: Equatable, Sendable {
     case running, resting, retrying, approval, answer, reviewing, stopped, ended, unknown, offline, activeUnverified
+    /// A live, idle tab with a terminal login failure predating this guard.
+    /// It stays in the inventory but never grants a continuation.
+    case priorAuthorizationFailure
+    /// An exact terminal unauthorized turn observed during a verified loss of
+    /// the guarded login. Never treat it as a quota reset or a normal stop.
+    case authorizationFailure
     case exhausted(willRetry: Bool, terminal: Bool)
     case finished(event: String)
 
     package var needsPerson: Bool { self == .approval || self == .answer }
     package var permitsRestart: Bool {
         switch self {
-        case .stopped, .ended, .finished, .exhausted(false, true): true
+        case .stopped, .ended, .finished, .priorAuthorizationFailure, .authorizationFailure, .exhausted(false, true): true
         default: false
         }
     }
@@ -78,6 +84,17 @@ package struct Observation: Equatable, Sendable {
 
     package var requiresHandoff: Bool {
         activity == .running || activity == .exhausted(willRetry: false, terminal: true)
+            || (activity == .authorizationFailure && input == .clear && completedAt != nil)
+    }
+
+    package func isAuthorizationFailure(since grant: Date) -> Bool {
+        activity == .authorizationFailure && input == .clear && !turn.isEmpty &&
+            completedAt.map { $0.timeIntervalSince1970 > 0 && grant <= $0 && $0 <= time } == true
+    }
+
+    package func isPriorAuthorizationFailure(before grant: Date) -> Bool {
+        activity == .priorAuthorizationFailure && target.environment == .daily && input == .clear
+            && completedAt.map { $0.timeIntervalSince1970 > 0 && $0 < grant && $0 <= time } == true
     }
 
     package var permitsRestart: Bool { input == .clear && activity.permitsRestart && settings != nil }
@@ -138,6 +155,7 @@ package struct GuardRecord: Codable, Sendable, Equatable {
     /// after its last persisted state proves that no work is running or waiting
     /// for a person. Unknown and active states remain blocking.
     var safeToRotateWhenUnobserved: Bool {
+        if status == .disconnected, confirmedUnloaded == true, failure?.intent == nil { return true }
         guard failure == nil, lastTurnClosed == true else { return false }
         return status == .disconnected || status == .cancelled || status == .completed
     }
@@ -165,6 +183,17 @@ package struct GuardRecord: Codable, Sendable, Equatable {
     /// Only the latest observation can supply a turn for a phone action.
     /// An older journal has no such authority until it is observed again.
     package private(set) var observedTurn: String?
+    // Set only after Codex acknowledges our exact turn/interrupt. A manual
+    // stop or a transport timeout is never authority to continue a turn.
+    package internal(set) var rotationInterrupt: String?
+    // Absence from a complete live inventory is different from losing a
+    // connection. It permits moving the binding, never starting a turn.
+    private var confirmedUnloaded: Bool?
+
+    mutating func confirmUnloaded() {
+        guard status == .disconnected, failure?.intent == nil else { return }
+        confirmedUnloaded = true
+    }
     private var lastTerminal: Date?
     // A disconnect alone proves nothing. Older journals omit this evidence.
     private var lastTurnClosed: Bool?
@@ -173,6 +202,24 @@ package struct GuardRecord: Codable, Sendable, Equatable {
         let time: Date
     }
     private var closedTurn: ClosedTurn?
+    private var loginFailure: ClosedTurn?
+
+    /// Used only to match an already tracked turn when the live account reader
+    /// has lost its login. It cannot authorize starting or interrupting a turn.
+    package var lastGuardTurn: String? {
+        observedTurn ?? rotationInterrupt ?? loginFailure?.id ?? failure?.turn ?? closedTurn?.id ?? meter?.turn
+    }
+
+    func matchesLoginFailure(_ event: Observation, in binding: CodexGuard) -> Bool {
+        failure == nil && rotationInterrupt == nil && loginFailure?.id == event.turn &&
+            loginFailure?.time == event.completedAt && event.isAuthorizationFailure(since: binding.granted)
+    }
+
+    func disconnectedLoginFailure(at time: Date) -> Observation? {
+        guard let loginFailure, !invalidated, status == .ended || status == .disconnected else { return nil }
+        return Observation(target: target, turn: loginFailure.id, activity: .authorizationFailure,
+                           time: time, input: .clear, completedAt: loginFailure.time)
+    }
 
     /// Unloading a finished tab can change its monitoring status to disconnected.
     /// Keep the original deadline without weakening any handoff checks.
@@ -239,6 +286,8 @@ package struct GuardRecord: Codable, Sendable, Equatable {
 
     package mutating func invalidate() {
         cancel()
+        confirmedUnloaded = nil
+        rotationInterrupt = nil
         observedTurn = nil
         invalidated = true
         status = .changed
@@ -256,8 +305,21 @@ package struct GuardRecord: Codable, Sendable, Equatable {
         guard sample.target == target, target.identified else { invalidate(); return }
         guard sample.activity != .offline else { disconnect(); return }
         guard sample.time >= (lastObservation ?? .distantPast) else { return }
+        if sample.activity == .priorAuthorizationFailure || sample.activity == .authorizationFailure,
+           failure != nil || rotationInterrupt != nil {
+            // An old observation cannot settle a newer submission or interrupt.
+            status = failure?.intent == nil ? .unknown : .uncertain
+            observedTurn = nil
+            return
+        }
+        confirmedUnloaded = nil
+        if rotationInterrupt != sample.turn || (sample.activity != .running && sample.activity != .stopped)
+            || sample.input == .queued || sample.input == .editing {
+            rotationInterrupt = nil
+        }
         if case .exhausted = sample.activity, handledTurns.contains(sample.turn) { return }
         let previousClose = closedTurn
+        loginFailure = nil
         closedTurn = nil
         lastTurnClosed = nil
         observedTurn = nil
@@ -308,6 +370,22 @@ package struct GuardRecord: Codable, Sendable, Equatable {
         case .approval: status = .approval
         case .answer: status = .answer
         case .stopped: handledTurns.insert(sample.turn); cancel(); status = .cancelled
+        case .authorizationFailure:
+            observedTurn = nil
+            guard let end = sample.completedAt, sample.input == .clear,
+                  end.timeIntervalSince1970 > 0, end <= sample.time, !handledTurns.contains(sample.turn)
+            else { status = .unknown; return }
+            loginFailure = ClosedTurn(id: sample.turn, time: end)
+            status = .ended
+        case .priorAuthorizationFailure:
+            // Never expose an old login failure as a phone follow-up or as a
+            // successfully completed task. Keep unresolved claims blocking.
+            observedTurn = nil
+            guard failure == nil, sample.isPriorAuthorizationFailure(before: granted) else {
+                status = .unknown
+                return
+            }
+            status = .ended
         case .ended: handledTurns.insert(sample.turn); cancel(); status = .ended
         case .finished(let event):
             handledTurns.insert(sample.turn)
@@ -321,6 +399,12 @@ package struct GuardRecord: Codable, Sendable, Equatable {
             let reported = sample.completedAt.flatMap { $0.timeIntervalSince1970 > 0 ? $0 : nil }
             closedTurn = ClosedTurn(id: sample.turn, time: min(firstSeen, reported ?? sample.time))
         }
+    }
+
+    func matchesPriorAuthorizationFailure(_ event: Observation, in binding: CodexGuard) -> Bool {
+        status == .ended && failure == nil && observedTurn == nil && lastTurnClosed == true
+            && closedTurn?.id == event.turn && closedTurn?.time == event.completedAt
+            && event.isPriorAuthorizationFailure(before: binding.granted)
     }
 
     /// The result is usable only after the updated ledger has been committed.

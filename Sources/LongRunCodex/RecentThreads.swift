@@ -8,8 +8,7 @@ package struct RecentThread: Sendable {
     package let created: Date
     package let recent: Date
     package let observation: Observation?
-    package var usageQueried = false
-    package var totalTokens: Int?
+    package var usage: ThreadUsage?
 
     init?(_ row: JSON, identity: Identity, turn: JSON? = nil) {
         guard let id = row["id"] as? String, UUID(uuidString: id) != nil,
@@ -61,10 +60,9 @@ extension Accounts {
                     result.append(RecentThread(row, identity: identity, turn: turn) ?? thread)
                 }
             }
-            if let sample = reader.usageSample(in: result.compactMap(\.observation), cursors: usage),
-               let index = result.firstIndex(where: { $0.target == sample.target }) {
-                result[index].usageQueried = true
-                result[index].totalTokens = await reader.readUsage(for: sample.target)
+            if usage != nil {
+                let samples = await reader.usageSamples(in: result.compactMap(\.observation), cursors: usage, home: Self.dailyHome)
+                for i in result.indices { result[i].usage = samples[result[i].target.id] }
             }
             guard try await reader.identity() == identity else { throw CodexIssue.identity }
             return (result.sorted { $0.recent > $1.recent }, page["nextCursor"] as? String)

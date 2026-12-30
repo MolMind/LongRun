@@ -106,7 +106,7 @@ import Foundation
         await library.refresh()
         precondition(Set(library.catalog.map(\.template)) == Set(SkinTheme.allCases) && library.installed.isEmpty)
         let movies = library.catalog.filter { $0.template == .video }
-        precondition(movies.map(\.id) == ["Kon", "Makima"] && movies.map(\.duration) == [7, 6])
+        precondition(movies.map(\.id) == ["Kon", "Makima", "Blossom"] && movies.map(\.duration) == [7, 6, 6.5])
         let catalogURL = root.appending(path: "DemoSkins/catalog.json")
         let data = try Data(contentsOf: catalogURL)
         var forged = try JSONSerialization.jsonObject(with: data) as! [String: Any]

@@ -8,7 +8,7 @@ extension PanelReview {
         let extra = [
             "pairingCode", "menu", "menu-pinned", "menu-tip", "menu-empty", "menu-stress", "menu-compact", "menu-api", "menu-contrast",
             "guardActive", "movedMembers", "emptyPools", "createTask", "createAPI", "duplicate", "addMember", "move",
-            "delete", "accountActions",
+            "delete", "accountActions", "settings", "compactSettings",
             "search", "contrast", "compact", "compactTasks", "compactAPI", "compactScope", "compactLogin",
             "login", "stopGuard", "poolActions", "poolTip", "accountTip", "quotaRefresh", "removeAccount", "taskDetail",
             "resetKey", "noSource", "stale", "stress", "nonstandard",
@@ -18,11 +18,12 @@ extension PanelReview {
             "crows", "compactCrows",
             "meadow", "compactMeadow", "daisy", "compactDaisy",
             "iMiss", "compactIMiss",
-            "kon", "compactKon", "makima", "compactMakima",
+            "kon", "compactKon", "makima", "compactMakima", "blossom", "compactBlossom",
             "skins", "compactSkins", "dragonDetail", "compactDragonDetail", "smash", "compactSmash", "eclipse", "compactEclipse", "eyes", "compactEyes", "limitless", "compactLimitless",
             "statistics", "compactStatistics", "emptyStatistics", "taskSearch", "hoverTip", "dragPool", "dragAccount",
+            "incidentList", "compactEventList", "compactIncidentLast", "emptyEventList",
             "ringTip", "compactRings", "ringLimits", "compactScenarios", "compactActions",
-            "compactKey", "keyImport", "tokenImport", "filterOptions", "mixedAccounts", "menu-long",
+            "compactWebCredentials", "webCredentials", "compactKey", "keyImport", "tokenImport", "filterOptions", "mixedAccounts", "menu-long",
         ]
         for dark in [false, true] {
             for label in DemoScenario.allCases.map(\.rawValue) + extra {
@@ -106,6 +107,11 @@ extension PanelReview {
     private static func arrange(_ panel: PanelModel, label: String) throws {
         switch label {
         case "statistics", "compactStatistics": panel.load(.attention); panel.select(.statistics)
+        case "incidentList", "compactEventList", "compactIncidentLast", "emptyEventList":
+            if label != "emptyEventList" { panel.load(.attention) }
+            panel.select(.statistics)
+            panel.push(.events(label == "compactEventList" ? .distribution : .incidents, 7))
+            if label == "compactIncidentLast" { panel.eventListing.go(to: panel.eventListing.pages) }
         case "smash", "compactSmash": panel.select(.skins); panel.skins.open(.whale); panel.skins.apply()
         case "crows", "compactCrows": panel.select(.skins); panel.skins.open(.crows); panel.skins.apply()
         case "meadow", "compactMeadow": panel.select(.skins); panel.skins.open(.meadow); panel.skins.apply()
@@ -113,6 +119,7 @@ extension PanelReview {
         case "iMiss", "compactIMiss": panel.select(.skins); panel.skins.open(.iMiss); panel.skins.apply()
         case "kon", "compactKon": panel.select(.skins); panel.skins.openID("Kon"); panel.skins.apply()
         case "makima", "compactMakima": panel.select(.skins); panel.skins.openID("Makima"); panel.skins.apply()
+        case "blossom", "compactBlossom": panel.select(.skins); panel.skins.openID("Blossom"); panel.skins.apply()
         case "limitless", "compactLimitless": panel.select(.skins); panel.skins.open(.limitless); panel.skins.apply()
         case "eyes", "compactEyes": panel.select(.skins); panel.skins.open(.eyes); panel.skins.apply()
         case "eclipse", "compactEclipse": panel.select(.skins); panel.skins.open(.eclipse); panel.skins.apply()
@@ -125,6 +132,10 @@ extension PanelReview {
             let sample = "longrun://pair?relay=https%3A%2F%2Fexample.invalid&invite=preview-only&digest=abcdefghijklmnopqrstuvwxyz01234567890123456789"
             panel.pairingImage = PairingQRCode.image(for: sample, size: 244)
             guard panel.pairingImage != nil else { throw Failure("pairing QR generation") }
+        case "settings", "compactSettings":
+            panel.load(.overview)
+            panel.notificationsEnabled = true
+            panel.operationMenu = .more
         case "compactScenarios": panel.load(.overview); panel.operationMenu = .scenarios
         case "compactActions":
             panel.load(.accounts); panel.operationMenu = panel.book.accounts.last.map { .account($0.id) }
@@ -194,6 +205,8 @@ extension PanelReview {
             panel.book.accounts[0].name = String(repeating: "测试", count: 15)
         case "contrast": panel.load(.accounts)
         case "compactScope": panel.load(.scope)
+        case "webCredentials", "compactWebCredentials":
+            panel.load(.accounts); panel.addAccount(); panel.push(.webCredentials(nil))
         case "login", "compactLogin": panel.load(.accounts); panel.addAccount()
         case "createForAccount":
             panel.load(.accounts)

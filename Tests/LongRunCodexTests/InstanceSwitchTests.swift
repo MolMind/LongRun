@@ -267,3 +267,61 @@ struct DraftRecoveryTests {
         #expect(!MainDraft.composer(role: "AXTextField", classes: ["ProseMirror"], hint: "Ask Codex"))
     }
 }
+
+extension InstanceSwitchTests {
+    @Test func repeatedLoginKeepsMembershipAndChecksBothIdentities() throws {
+        var old = Profile(owner: "user", account: "A", name: "work", poolID: UUID())
+        old.needsLogin = true
+        old.readFailed = true
+        let fresh = Profile(owner: "user", account: "A", name: "new")
+        for source: Profile.Source? in [nil, .linkedCodex] {
+            old.source = source
+            let result = try old.renewingLogin(from: fresh)
+            #expect(result.id == old.id && result.name == old.name && result.poolID == old.poolID)
+            #expect(result.source == nil && !result.needsLogin && !result.readFailed)
+        }
+        for other in [Profile(owner: "other", account: "A", name: ""), Profile(owner: "user", account: "B", name: "")] {
+            #expect(throws: CodexIssue.identity) { try old.renewingLogin(from: other) }
+        }
+    }
+
+    @Test func repeatedLoginMovesOnlyVerifiedCredentialsAndRollsBack() throws {
+        try temporary { root in
+            let target = LoginStore.file(root)
+            let pending = LoginStore.file(try PrivateFiles.directory(root.appending(path: "pending")))
+            let old = try fake("old"), fresh = try fake("A")
+            try target.replace(nil, with: old)
+            try pending.replace(nil, with: fresh)
+            let profile = Profile(owner: "user", account: PrivateFiles.fingerprint("A"), name: "")
+            let other = Profile(owner: "user", account: PrivateFiles.fingerprint("B"), name: "")
+            #expect(throws: CodexIssue.identity) { try pending.transfer(other, to: target) {} }
+            #expect(throws: StorageError.write) { try pending.transfer(profile, to: target) { throw StorageError.write } }
+            #expect(try pending.read() == fresh)
+            #expect(try target.read() == old)
+            try pending.transfer(profile, to: target) {}
+            #expect(try pending.read() == nil)
+            #expect(try target.read() == fresh)
+        }
+    }
+}
+
+extension InstanceSwitchTests {
+    @Test func repeatedAPIKeyRestoresMissingLoginOnlyForMatchingFingerprint() throws {
+        try temporary { root in
+            let target = LoginStore.file(root)
+            let pending = LoginStore.file(try PrivateFiles.directory(root.appending(path: "pending")))
+            let raw = "sk-" + String(repeating: "x", count: 30)
+            let digest = try PlatformKey(raw, allowJSON: false).fingerprint
+            let login = try LoginValue(JSONSerialization.data(withJSONObject: ["OPENAI_API_KEY": raw]))
+            try pending.replace(nil, with: login)
+            var wrong = Profile(owner: "other", account: "other", name: "")
+            wrong.source = .apiKey
+            #expect(throws: CodexIssue.identity) { try pending.transfer(wrong, to: target) {} }
+            var fresh = Profile(owner: digest, account: digest, name: "")
+            fresh.source = .apiKey
+            try pending.transfer(fresh, to: target) {}
+            #expect(try target.read() == login)
+            #expect(try pending.read() == nil)
+        }
+    }
+}

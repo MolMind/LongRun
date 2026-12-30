@@ -23,6 +23,14 @@ import LongRunCore
     ) {
         self.model = model
         self.updates = updates
+        updates.checkFeedback = { [weak model] message in model?.flash(message) }
+        model.checkForUpdates = { [weak updates, weak model] in
+            guard let updates else { return }
+            if updates.enabled && !updates.phase.showsCard(required: updates.required) {
+                model?.flash("正在检查更新…", for: 2)
+            }
+            updates.check()
+        }
         super.init(
             contentRect: CGRect(origin: .zero, size: size),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -123,7 +131,8 @@ import LongRunCore
     @objc private func createPool() { model.newPool() }
     @objc func checkForUpdates() {
         showClient()
-        updates.check()
+        model.operationMenu = nil
+        model.checkForUpdates?()
     }
     private var undoEditor: NSTextView? {
         guard let editor = firstResponder as? NSTextView else { return nil }

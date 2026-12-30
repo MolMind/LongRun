@@ -189,3 +189,62 @@ extension AccountAccessTests {
         #expect(FileManager.default.fileExists(atPath: untouched.path))
     }
 }
+
+extension AccountAccessTests {
+    @MainActor @Test func onlyAuthenticationFailuresTriggerRenewal() {
+        #expect(CodexChannel.authenticationFailed(["data": ["httpStatusCode": 401]]))
+        #expect(CodexChannel.authenticationFailed(["message": "HTTP 401 Unauthorized"]))
+        #expect(!CodexChannel.authenticationFailed(["message": "request timeout"]))
+        #expect(!CodexChannel.authenticationFailed(["code": 429]))
+        #expect(!CodexChannel.authenticationFailed(["message": "403 Forbidden"]))
+    }
+
+    @MainActor @Test(arguments: ["success", "revoked", "changed", "timeout"])
+    func managedLoginRetriesOnceAndRechecksIdentity(_ mode: String) async throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.environment = ["MODE": mode]
+        process.arguments = ["-c", #"""
+            while IFS= read -r line; do
+              reply=result
+              case "$line" in
+                *'"method":"initialized"'*) continue ;;
+                *'"method":"initialize"'*) data='{"codexHome":"/fixture"}' ;;
+                *'"method":"account'*'rateLimits'*'/read"'*)
+                  if [ "$MODE" = timeout ]; then
+                    reply=error; data='{"message":"timeout"}'
+                  elif [ -z "$renewed" ] || [ "$MODE" = revoked ]; then
+                    reply=error; data='{"code":401}'
+                  else
+                    data='{"accountId":"A","ordinaryUsageAllowed":true,"rateLimits":{"primary":{"usedPercent":24,"windowDurationMins":300}}}'
+                  fi ;;
+                *'"method":"account'*'/read"'*)
+                  data='{"userId":"user","account":{"type":"chatgpt","planType":"plus"},"workspaceRouting":{"chatgptAccountId":"A"}}'
+                  case "$line" in
+                    *'"refreshToken":true'*)
+                      [ -z "$renewed" ] && [ "$MODE" != timeout ] || exit 1
+                      renewed=1
+                      if [ "$MODE" = changed ]; then
+                        data='{"userId":"user","account":{"type":"chatgpt"},"workspaceRouting":{"chatgptAccountId":"B"}}'
+                      fi ;;
+                  esac ;;
+                *) exit 1 ;;
+              esac
+              n=$((n+1))
+              printf '{"id":%d,"%s":%s}\n' "$n" "$reply" "$data"
+            done
+            """#]
+        let channel = CodexChannel(stream: Stdio(configure: process), readOnly: false)
+        defer { channel.close(); if process.isRunning { process.terminate() } }
+        try process.run()
+        try await channel.initialize(home: URL(fileURLWithPath: "/fixture"), store: nil)
+        let profile = Profile(owner: PrivateFiles.fingerprint("user"), account: PrivateFiles.fingerprint("A"), name: "")
+        do {
+            let result = try await channel.refreshReading(profile, requireModel: false)
+            #expect(mode == "success" && result.reading.account == profile.account)
+        } catch let issue as CodexIssue {
+            let expected: [String: CodexIssue] = ["revoked": .login, "changed": .identity, "timeout": .rejected]
+            #expect(expected[mode] == issue)
+        }
+    }
+}

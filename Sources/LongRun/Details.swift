@@ -6,12 +6,13 @@ import LongRunAPI
 struct ClientDialog: View {
     @ObservedObject var model: PanelModel
     @FocusState private var focus: Bool
+    @State private var openLoginOnExpiry = false
     var body: some View {
         let scanning = model.showingPairingCode
         VStack(alignment: .leading, spacing: 0) {
             detail
         }.padding(scanning ? 0 : 23)
-            .frame(width: scanning ? nil : (model.current == .scope || model.current == .choose ? 550 : 434))
+            .frame(width: scanning ? nil : model.current.dialogWidth)
             .fixedSize(horizontal: false, vertical: true)
             .background {
                 if !scanning {
@@ -80,6 +81,9 @@ struct ClientDialog: View {
     @ViewBuilder var detail: some View {
         switch model.current {
         case .home: EmptyView()
+        case .events(let scope, let range):
+            title(scope.title + "明细")
+            StatisticsEvents(model: model, scope: scope, range: range)
         case .quota(let id):
             if let account = model.profiles.first(where: { $0.id == id }) {
                 title(account.displayName)
@@ -156,7 +160,7 @@ struct ClientDialog: View {
                         item.source == .cockpit ? "仅从 LongRun 移除，Cockpit Tools 保留原账号。" :
                         item.source == .linkedCodex ? "本机 Codex 会保持登录。" :
                         item.source == .apiKey ? "将从专用钥匙串中移除此密钥。" :
-                        "将尝试退出专用登录。登录失效或身份变更时仅清理本地授权和账号记录，保留会话和工作区。",
+                        "将删除已存密码和 2FA 密钥，并尝试退出专用登录。保留会话和工作区。",
                     danger: true)
                 confirm("确认移除", destructive: true, disabled: opened || guarded) { model.remove(item) }
             }
@@ -165,16 +169,19 @@ struct ClientDialog: View {
             VStack(spacing: 8) {
                 if model.book.pending != nil {
                     if !model.book.pendingKey {
-                        AddMethod("继续网页授权", "safari") { model.signIn() }
+                        AddMethod("继续网页授权", "safari") { model.signIn(openOnExpiry: openLoginOnExpiry) }
                     }
                     AddMethod("取消未完成的添加", "xmark.circle") { model.discardPending() }
                 } else {
                     AddMethod("已登录账号", "person.crop.circle.badge.checkmark", tip: "关联本机 Codex 账号与额度") {
                         model.linkCodex()
                     }
-                    AddMethod("网页授权", "safari", tip: "在系统浏览器完成官方授权",
-                              copyLink: model.demo ? nil : { model.signIn(copyOnly: true) }) {
-                        model.signIn()
+                    AddMethod("网页授权", "safari", tip: "在无痕窗口中完成官方授权",
+                              copyLink: model.demo ? nil : { model.signIn(copyOnly: true, openOnExpiry: openLoginOnExpiry) }) {
+                        model.signIn(openOnExpiry: openLoginOnExpiry)
+                    }
+                    AddMethod("账号密码与 2FA", "lock.shield", tip: "保存到本机钥匙串，续期失败时尝试自动登录") {
+                        model.push(.webCredentials(nil))
                     }
                     AddMethod("Token / JSON", "curlybraces.square", tip: "导入 API 令牌或 JSON 文件") {
                         model.push(.importKey(json: true))
@@ -183,11 +190,18 @@ struct ClientDialog: View {
                         model.push(.importKey(json: false))
                     }
                 }
+                if !model.book.pendingKey {
+                    Toggle("网页授权续期失败时自动打开浏览器", isOn: $openLoginOnExpiry)
+                        .font(.label(12)).toggleStyle(.checkbox).padding(.top, 4)
+                }
             }
         case .cockpit:
             title("账号来源")
             Text("账号只能通过 LongRun 自己的登录方式添加。")
                 .foregroundStyle(Color.muted)
+        case .webCredentials(let id):
+            title("账号密码与 2FA")
+            WebCredentials(model: model, id: id)
         case .importKey(let json):
             title(json ? "Token / JSON" : "API Key")
             ImportKey(model: model, json: json)

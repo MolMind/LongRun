@@ -78,8 +78,7 @@ extension PanelModel {
         else { throw CodexIssue.mainChanged }
         try applyHandoff(pool: pool, from: targets, to: choice, host: PrivateFiles.fingerprint("local", choice.owner))
         recognizedMain = (app.processIdentifier, start, choice.id, Date())
-        rotationNotes[pool] = nil
-        rotationChecks[pool] = nil
+        resetRotation(pool)
         flash("已按手机请求切换主窗口至 " + choice.displayName)
     }
 }

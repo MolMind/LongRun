@@ -17,38 +17,77 @@ package struct GuardUsage: Codable, Equatable, Sendable {
     }
 }
 
+package enum UsageSource: String, Codable, Sendable { case index, estimate }
+
 package struct UsageCursor: Codable, Equatable, Sendable {
     package var duration = 0
+    package var lastActive: Date?
     var fractionalSecond: TimeInterval?
     var checkpoint: Date
     var turn: String
     var highWater: Int?
+    package var source: UsageSource?
+    private(set) var queriedEnd: Bool?
+    private(set) var missingIndexSince: Date?
     package var lastQuery: Date?
     package var finished = false
 
     package func queryPriority(for sample: Observation, at now: Date) -> Date? {
-        if finished && turn == sample.turn { return nil }
+        let closed = sample.activity == .ended || sample.activity == .stopped || sample.activity == .priorAuthorizationFailure
+            || sample.activity == .authorizationFailure
+        if turn != sample.turn { return .distantPast }
+        if finished && closed { return nil }
+        if queriedEnd == nil && highWater == nil { return .distantPast }
+        if closed && queriedEnd == false { return .distantPast }
         let last = lastQuery ?? .distantPast
-        return now.timeIntervalSince(last) >= 60 ? last : nil
+        let interval: TimeInterval = !closed && source == .index ? 15 : 60
+        return now.timeIntervalSince(last) >= interval ? last : nil
+    }
+
+    package func permitsEstimate(at now: Date) -> Bool {
+        source != .index || missingIndexSince.map { now.timeIntervalSince($0) >= 60 } == true
     }
 
     mutating func measureTurn(_ sample: Observation, ended: Bool, queried: Bool, total: Int?,
-                              countFromZero: Bool, countFirstTurn: Bool) -> GuardUsage {
+                              countFromZero: Bool, countFirstTurn: Bool, source: UsageSource) -> GuardUsage {
         var delta = GuardUsage()
         let changed = turn != sample.turn
         if changed {
             if !turn.isEmpty || countFirstTurn { delta.requests = 1 }
             turn = sample.turn
+            lastQuery = nil
+            queriedEnd = nil
         }
-        if !ended || changed { finished = false }
+        if !ended || changed {
+            finished = false
+            if !ended { queriedEnd = false }
+        }
         if queried {
+            // The local index may be committed just after a terminal turn.
+            // Recheck once before retiring its cursor.
+            let settled = ended && (source != .index || queriedEnd == true)
             lastQuery = sample.time
+            queriedEnd = ended
+            if self.source == .index && total == nil {
+                missingIndexSince = missingIndexSince ?? sample.time
+            } else {
+                missingIndexSince = nil
+            }
             if let total, total >= 0, total <= 1_000_000_000_000 {
+                // Account estimates and the local counter can use different
+                // scopes. Never subtract one from the other on migration.
+                if highWater != nil && (self.source ?? .estimate) != source {
+                    self.source = source
+                    highWater = total
+                    finished = settled
+                    return delta
+                }
                 let baseline = highWater ?? (countFromZero ? 0 : total)
                 if total >= baseline {
                     if highWater != nil || countFromZero { delta.tokens = total - baseline }
+                    self.source = source
                     highWater = total
-                    finished = ended
+                    finished = settled
                 }
             }
         }
@@ -98,7 +137,7 @@ extension ReviewDay {
     package init(date: Date) { self.init(day: Self.index(date)) }
     package static func index(_ date: Date) -> Int { Int(floor(date.timeIntervalSince1970 / 86400)) }
     package var incidents: Int {
-        uncertain + unverified + identityChanged + (usage?.disconnects ?? 0) + (usage?.unknown ?? 0)
+        ReviewKind.allCases.filter(\.incident).reduce(0) { $0 + count($1) }
     }
 }
 
@@ -122,12 +161,13 @@ extension WatchState {
                     entry.usage = usage
                 }
             }
-            let cursor = UsageCursor(checkpoint: sample.checkpoint, turn: sample.turn, highWater: sample.tokens)
+            let cursor = UsageCursor(checkpoint: sample.checkpoint, turn: sample.turn, highWater: sample.tokens, source: .index)
             rememberWindowUsage(cursor, for: id)
             for record in records.values where record.target.windowUsageID == id {
                 var meter = record.meter ?? UsageCursor(checkpoint: record.granted, turn: "")
                 meter.turn = cursor.turn
                 meter.highWater = cursor.highWater
+                meter.source = cursor.source
                 records[record.target.id]?.meter = meter
             }
         }
@@ -141,13 +181,14 @@ extension WatchState {
         if windowUsage == nil { windowUsage = [:] }
         var cursor = sample
         cursor.duration = 0
+        cursor.lastActive = nil
         cursor.fractionalSecond = nil
         windowUsage?[id] = cursor
     }
 
     /// Owned windows can contribute usage without becoming guarded conversations.
     package mutating func measureWindow(_ sample: Observation, launched: Date, created: Date,
-                                       queried: Bool, total: Int?) {
+                                       queried: Bool, total: Int?, source: UsageSource = .estimate) {
         let target = sample.target
         let key = target.windowUsageID
         let previous = windowUsage?[key]
@@ -161,7 +202,7 @@ extension WatchState {
         let ended = sample.activity == .ended || sample.activity == .stopped
         let recent = ReviewDay.index(created) > ReviewDay.index(sample.time) - 14
         let delta = cursor.measureTurn(sample, ended: ended, queried: queried, total: total,
-                                       countFromZero: recent, countFirstTurn: recent)
+                                       countFromZero: recent, countFirstTurn: recent, source: source)
         addUsage(delta, at: sample.time)
         rememberWindowUsage(cursor, for: key)
     }
@@ -194,6 +235,7 @@ extension WatchState {
         let midnight = Date(timeIntervalSince1970: Double(day) * 86400)
         let prior = min(seconds, max(0, Int(midnight.timeIntervalSince(cursor.checkpoint) + (cursor.fractionalSecond ?? 0))))
         cursor.duration += seconds
+        cursor.lastActive = end
         cursor.fractionalSecond = total - Double(seconds)
         cursor.checkpoint = end
         for (index, amount) in [(day - 1, prior), (day, seconds - prior)] where amount > 0 {
@@ -203,6 +245,17 @@ extension WatchState {
                 value.usage = usage
             }
         }
+    }
+
+    /// Split the still-open interval at midnight exactly like the next durable
+    /// checkpoint. A dashboard refresh never advances a persisted cursor.
+    package func displayedReview(at now: Date) -> [ReviewDay] {
+        var preview = self
+        for record in records.values where record.status.timed {
+            guard var cursor = record.meter else { continue }
+            preview.addDuration(&cursor, until: now)
+        }
+        return preview.review
     }
 
     // A paused window may disappear between minute checkpoints. Only settle
@@ -218,7 +271,7 @@ extension WatchState {
     // Never extrapolate through sleep, loss of contact or an application restart.
     package mutating func measure(
         _ sample: Observation, previous: GuardStatus, created: Date,
-        queried: Bool, total: Int?
+        queried: Bool, total: Int?, source: UsageSource = .estimate
     ) {
         let id = sample.target.id
         guard let record = records[id], record.status != .changed, !sample.turn.isEmpty else { return }
@@ -237,9 +290,11 @@ extension WatchState {
         cursor.checkpoint = now
         // Older conversations can include usage from before tracking began.
         let began = record.poolID.flatMap { guards[$0]?.granted } ?? record.granted
+        let newThread = created.timeIntervalSince1970 >= floor(began.timeIntervalSince1970)
         let delta = cursor.measureTurn(sample, ended: ended, queried: queried, total: total,
-            countFromZero: created >= began - 15,
-            countFirstTurn: created >= began - 15 || (sample.completedAt ?? (ended ? .distantPast : now)) >= began)
+            countFromZero: newThread,
+            countFirstTurn: newThread || (sample.completedAt ?? (ended ? .distantPast : now)) >= began,
+            source: source)
         addUsage(delta, at: now)
         records[id]?.meter = cursor
     }

@@ -37,6 +37,7 @@ SLOTS["Video"] = ["cover", "Video"]
 MOVIES = {
     "Kon": ("叩", "狐狸恶魔"),
     "Makima": ("支配号外", "玛奇玛版"),
+    "Blossom": ("花与瞳", "雷塞 × 玛奇玛"),
 }
 LIMIT = 12 * 1024 * 1024
 

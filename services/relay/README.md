@@ -117,13 +117,13 @@ services/relay/.venv/bin/python Scripts/skin-demo.py
 
 从 LongRun 0.2.57 起，选择 `Video` 模板可直接发布成片。上传一张 16∶9 的 PNG 封面和一段单轨、无音轨的 H.264 MP4，时长 1–12 秒，视频不超过 12 MiB，分辨率限制与图片相同。后台从文件读取时长，客户端按实际倍速显示。列表只请求封面，用户点击「下载安装」后才下载视频并校验解码。旧版客户端会跳过视频模板。
 
-已有目录升级后，可分别用 ID `Kon` 和 `Makima` 新建「叩」和「支配号外」。封面和视频对应 `skins/<ID>Cover.png` 和 `skins/<ID>.mp4`。保留原目录和已发布版本，逐项保存草稿、核对后上架。
+已有目录升级后，可按需新建「叩」(`Kon`)、「支配号外」(`Makima`) 和「花与瞳」(`Blossom`)。封面和视频对应 `skins/<ID>Cover.png` 和 `skins/<ID>.mp4`。保留原目录和已发布版本，逐项保存草稿、核对后上架。
 
 ### 线上设置
 
 - 服务端启动时读取 `LONGRUN_SKIN_KEY`，值为 Base64 编码的 Ed25519 32 字节原始私钥，与 `SkinLibrary.swift` 中的公钥配对。未设置时关闭整个皮肤接口。备份私钥并通过服务端密钥配置注入。更换密钥前需规划旧客户端和离线目录的信任迁移。
 - `LONGRUN_SKIN_ADMIN` 为独立高强度随机令牌，未设置时禁用管理操作。请通过 HTTPS 访问后台，令牌只在页面内存中使用。不要复用 Relay 配对令牌。
-- 容器的 `LONGRUN_SKIN_DIR` 默认为 `/data/skins`，持久保存版本记录和按 SHA-256 命名的图片与视频。首次启用导入并上架十一款皮肤，后续启动保留后台操作。使用单个 Relay 实例写入此目录。历史版本和未引用的上传会保留，应监控磁盘并整体备份。
+- 容器的 `LONGRUN_SKIN_DIR` 默认为 `/data/skins`，持久保存版本记录和按 SHA-256 命名的图片与视频。首次启用导入并上架十二款皮肤，后续启动保留后台操作。使用单个 Relay 实例写入此目录。历史版本和未引用的上传会保留，应监控磁盘并整体备份。
 - 皮肤服务使用上面的客户端服务地址。开发时可用 `LONGRUN_SKIN_URL=https://relay.example.com/v1/skins` 指定地址，并使用自己的签名公钥构建客户端。管理页位于根地址下的 `/admin`。公开接口为 `GET /catalog` 和 `GET /files/{sha256}`，管理接口为 `GET/POST /manage` 和 `POST /upload`。客户端校验目录签名、文件大小、摘要、类型和像素限制后再切换本地版本。
 - Mac 端将已安装资源保存在 `~/Library/Application Support/LongRun/Skins`。旧版内置皮肤不会自动下载。升级后需重新选择、下载和应用，原有播放速度和欢迎语设置会保留。
 

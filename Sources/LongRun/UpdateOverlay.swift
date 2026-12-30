@@ -5,6 +5,9 @@ extension PanelModel {
     var canApplyUpdate: Bool {
         window == nil && journal.state.guards.isEmpty && activeAPIs.isEmpty && busy == nil
     }
+
+    // The lower-left card overlaps dialog content in compact windows.
+    var allowsOptionalUpdateCard: Bool { current == .home && operationMenu != .more }
 }
 
 struct UpdateOverlay: ViewModifier {
@@ -18,17 +21,15 @@ struct UpdateOverlay: ViewModifier {
     func body(content: Content) -> some View {
         content.disabled(blocked).allowsHitTesting(!blocked).accessibilityHidden(blocked)
             .overlay(alignment: .bottomLeading) {
-                if updates.phase != .idle {
+                if updates.phase.showsCard(required: updates.required) && (blocked || model.allowsOptionalUpdateCard) {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 8) {
-                            Image(systemName: updates.required ? "exclamationmark.circle" : "arrow.clockwise")
-                                .foregroundStyle(Color.brand)
                             Text(updates.required ? "必须更新 LongRun" : "LongRun 更新").font(.heading(14))
                             Spacer()
-                            if !updates.required && (updates.phase == .current || failed) {
-                                Button(action: updates.dismiss) {
-                                    Image(systemName: "xmark")
-                                }.buttonStyle(.plain).accessibilityLabel("关闭更新提示")
+                            if !updates.required && failed {
+                                Button("关闭", action: updates.dismiss)
+                                    .buttonStyle(.plain).foregroundStyle(Color.muted)
+                                    .accessibilityLabel("关闭更新提示")
                             }
                         }
                         Text(detail).font(.label(12)).foregroundStyle(Color.muted)
@@ -55,7 +56,6 @@ struct UpdateOverlay: ViewModifier {
         switch updates.phase {
         case .idle: ""
         case .checking: "正在检查新版本…"
-        case .current: "你使用的是最新版本。"
         case .downloading(let fraction):
             "正在下载 \(updates.release?.version ?? "") · \(fraction.formatted(.percent.precision(.fractionLength(0))))"
         case .verifying: "正在验证安装包…"
@@ -90,7 +90,7 @@ struct UpdateOverlay: ViewModifier {
                 }
         } else if failed {
             HStack {
-                Button("重试", action: updates.check)
+                Button("重试") { updates.check() }
                 if let archive = updates.release?.archive {
                     Link("下载 DMG", destination: archive)
                 }

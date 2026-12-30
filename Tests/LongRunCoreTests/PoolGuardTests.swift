@@ -4,6 +4,129 @@ import Testing
 
 @MainActor
 struct PoolGuardTests {
+    @Test func expiredGuardCredentialAllowsOnlyVerifiedFailureHandoff() throws {
+        let now = Date()
+        let pool = ResourcePool(name: "expired")
+        var account = Profile(owner: "owner", account: "account", name: "user", poolID: pool.id)
+        account.history.append(Reading(account: account.account, checked: now,
+            windows: [.init(id: "window", minutes: 300, remaining: 88, reset: now + 3600)], allowed: true))
+        account.needsLogin = true
+        account.readFailed = true
+        account.guardLoginExpiredAt = now - 2
+        let target = Target(environment: .daily, host: "local", account: account.account,
+                            workspace: "workspace", thread: "thread")
+        var state = WatchState()
+        try state.bindCodex(pool: pool.id, environmentID: pool.environmentID, environment: .daily,
+                            host: target.host, account: account.account, accountID: account.id, at: now - 20)
+        try state.attach(target, to: pool.id, at: now - 20)
+        let binding = try #require(state.guards[pool.id])
+        let failure = Observation(target: target, turn: "expired-turn", activity: .authorizationFailure,
+                                  time: now, input: .clear, completedAt: now - 1)
+        state.records[target.id]?.observe(failure)
+        #expect(state.canRotate(pool: pool, account: account, host: target.host,
+                                observed: [failure], at: now))
+        #expect(state.rotationContinuations([failure], binding: binding).map { $0.turn } == ["expired-turn"])
+        let other = account
+        var ordinary = other
+        ordinary.guardLoginExpiredAt = nil
+        #expect(!state.canRotate(pool: pool, account: ordinary, host: target.host,
+                                 observed: [failure], at: now))
+    }
+
+    @Test func historicalLoginErrorCannotTriggerOrAuthorizeItsOwnContinuation() throws {
+        let now = Date()
+        let pool = ResourcePool(name: "guard")
+        var account = Profile(owner: "a", account: "a", name: "user", poolID: pool.id)
+        account.history.append(Reading(account: "a", checked: now,
+            windows: [.init(id: "s", minutes: 300, remaining: 2, reset: now + 3600)], allowed: true))
+        let target = Target(environment: .daily, host: "local", account: "a", workspace: "w", thread: "one")
+        var state = WatchState()
+        try state.bindCodex(pool: pool.id, environmentID: pool.environmentID, environment: .daily,
+                            host: "local", account: "a", accountID: account.id, at: now - 100)
+        try state.attach(target, to: pool.id, at: now - 10)
+        let binding = try #require(state.guards[pool.id])
+        func prior(_ end: Date?, input: Observation.Input = .clear) -> Observation {
+            Observation(target: target, turn: "prior", activity: .priorAuthorizationFailure,
+                        time: now, input: input, completedAt: end)
+        }
+        let old = prior(now - 200)
+        state.records[target.id]?.observe(old)
+        #expect(state.rotationContinuations([old], binding: binding).isEmpty)
+        #expect(!state.canRotate(pool: pool, account: account, host: "local", observed: [old], at: now))
+        #expect(throws: PoolIssue.self) { try state.claimRotation([old], binding: binding) }
+        for event in [prior(nil), prior(now - 50), prior(now - 100), prior(now + 1),
+                      prior(now - 200, input: .unavailable), prior(now - 200, input: .editing), prior(now - 200, input: .queued)] {
+            var draft = state
+            draft.records[target.id]?.observe(event)
+            #expect(!draft.canRotate(pool: pool, account: account, host: "local", observed: [event], at: now, manualRecovery: true))
+        }
+        let failed = Observation(target: target, turn: "quota", activity: .exhausted(willRetry: false, terminal: true), time: now)
+        state.records[target.id]?.observe(failed)
+        state.records[target.id]?.observe(old)
+        #expect(state.records[target.id]?.failure?.turn == "quota")
+        #expect(!state.canRotate(pool: pool, account: account, host: "local", observed: [old], at: now, manualRecovery: true))
+    }
+
+    @Test func retryOnlyAcknowledgedInterruptsAndNeverReplayAfterRebinding() throws {
+        let time = Date()
+        let pool = ResourcePool(name: "guard")
+        var source = Profile(owner: "a", account: "a", name: "A", poolID: pool.id)
+        source.history.append(Reading(account: "a", checked: time,
+            windows: [.init(id: "s", minutes: 300, remaining: 2, reset: nil)], allowed: true))
+        let target = Target(environment: .daily, host: "host", account: "a", workspace: "project", thread: "1")
+        let second = Target(environment: .daily, host: "host", account: "a", workspace: "project", thread: "2")
+        var state = WatchState()
+        func bind() throws -> CodexGuard {
+            try state.bindCodex(pool: pool.id, environmentID: pool.environmentID, environment: .daily,
+                                host: target.host, account: target.account, accountID: source.id, at: time)
+            try state.attach(target, to: pool.id, at: time)
+            try state.attach(second, to: pool.id, at: time)
+            return try #require(state.guards[pool.id])
+        }
+        let binding = try bind()
+        let running = Observation(target: target, turn: "old", activity: .running, time: time)
+        let stopped = Observation(target: target, turn: "old", activity: .stopped, time: time + 1)
+        let failed = Observation(target: second, turn: "limit", activity: .exhausted(willRetry: false, terminal: true), time: time)
+        state.records[target.id]?.observe(running)
+        state.records[second.id]?.observe(failed)
+        #expect(state.disconnectedContinuations(binding, at: time).map(\.turn) == ["limit"])
+        try state.acknowledgeRotationInterrupt(running, binding: binding)
+        state.pause(target.id)
+        state = try JSONDecoder().decode(WatchState.self, from: JSONEncoder().encode(state))
+        #expect(Set(state.disconnectedContinuations(binding, at: time).map(\.turn)) == ["old", "limit"])
+        state.records[target.id]?.observe(stopped)
+        let snapshot = [stopped, failed]
+        #expect(state.canRotate(pool: pool, account: source, host: target.host, observed: snapshot, at: time + 1))
+        let pending = state.rotationContinuations(snapshot, binding: binding)
+        #expect(pending.map(\.activity) == [.running, failed.activity])
+        for input in [Observation.Input.queued, .editing] {
+            var copy = state
+            let changed = Observation(target: target, turn: "old", activity: .stopped, time: time + 2, input: input)
+            copy.records[target.id]?.observe(changed)
+            #expect(copy.rotationContinuations([changed], binding: binding).isEmpty)
+            #expect(!copy.canRotate(pool: pool, account: source, host: target.host, observed: [changed, failed], at: time + 2))
+        }
+        try state.claimRotation(pending, binding: binding)
+        #expect(state.disconnectedContinuations(binding, at: time + 2).isEmpty)
+        state.revokeCodex(pool.id)
+        let rebound = try bind()
+        state.records[target.id]?.observe(stopped)
+        state.records[second.id]?.observe(failed)
+        #expect(state.rotationContinuations(snapshot, binding: rebound).isEmpty)
+        let next = Observation(target: target, turn: "next", activity: .running, time: time + 3)
+        state.records[target.id]?.observe(next)
+        #expect(state.rotationContinuations([next, failed], binding: rebound).map(\.turn) == ["next"])
+        #expect(state.canRotate(pool: pool, account: source, host: target.host, observed: [next, failed], at: time + 3))
+        state.pause(second.id)
+        try state.confirmUnloaded(in: rebound, loaded: ["1", "2"])
+        #expect(!state.canRotate(pool: pool, account: source, host: target.host, observed: [next], at: time + 3))
+        try state.confirmUnloaded(in: rebound, loaded: ["1"])
+        #expect(state.canRotate(pool: pool, account: source, host: target.host, observed: [next], at: time + 3))
+        state.records[second.id]?.observe(Observation(target: second, turn: "approval", activity: .approval, time: time + 4))
+        state.pause(second.id)
+        #expect(!state.canRotate(pool: pool, account: source, host: target.host, observed: [next], at: time + 4))
+    }
+
     @Test func rotationUsesTwoPercentSafetyMargin() throws {
         let time = Date()
         let pool = ResourcePool(name: "低额度")

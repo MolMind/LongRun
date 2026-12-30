@@ -176,8 +176,16 @@ package struct Profile: Codable, Equatable, Identifiable, Sendable {
     }
     package var poolID: UUID?
     package var history: UsageHistory
+    package var openLoginOnExpiry: Bool?
     package var needsLogin: Bool
     package var readFailed: Bool
+    /// Only an explicit authentication rejection of a controlled guard sets
+    /// this marker. A failed quota read or another signed-in user cannot.
+    package var guardLoginExpiredAt: Date?
+
+    package var guardLoginExpired: Bool {
+        source == nil && needsLogin && readFailed && guardLoginExpiredAt != nil
+    }
 
     package init(id: UUID = UUID(), owner: String, account: String, name: String, poolID: UUID? = nil) {
         self.id = id
@@ -188,6 +196,7 @@ package struct Profile: Codable, Equatable, Identifiable, Sendable {
         self.poolID = poolID
         self.needsLogin = false
         self.readFailed = false
+        self.guardLoginExpiredAt = nil
         self.history = UsageHistory()
     }
     package func current(at now: Date) -> Reading? {

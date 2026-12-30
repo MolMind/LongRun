@@ -29,7 +29,7 @@ extension CodexChannel {
         guard (queue["data"] as? [Any])?.isEmpty == true else { throw CodexIssue.mainChanged }
     }
 
-    func activeMainTurns() async throws -> [MainTurn] {
+    func activeMainTurns(guardDiscovery: Bool = false) async throws -> [MainTurn] {
         guard let ids = try await list("thread/loaded/list") as? [String],
               Set(ids).count == ids.count else { throw CodexIssue.mainChanged }
         if ids.isEmpty { return [] }
@@ -41,6 +41,13 @@ extension CodexChannel {
             guard let status = row["status"] as? JSON else { throw CodexIssue.mainChanged }
             try await checkQueue(id)
             if status["type"] as? String == "idle" { continue }
+            // Reattaching a guard to the same account does not close it. A
+            // quota failure must not make the guard selection page unusable.
+            if guardDiscovery, status["type"] as? String == "systemError",
+               ThreadDecoder.belongsToApp(row, since: .distantPast),
+               ThreadDecoder.activity(status, turn: try await lastMainTurn(id)) == .exhausted(willRetry: false, terminal: true) {
+                continue
+            }
             guard status["type"] as? String == "active", (status["activeFlags"] as? [String])?.isEmpty == true,
                   ThreadDecoder.belongsToApp(row, since: .distantPast), let cwd = row["cwd"] as? String
             else { throw CodexIssue.mainChanged }
@@ -89,13 +96,22 @@ extension CodexChannel {
         guard try await activeMainTurns().isEmpty else { throw CodexIssue.mainChanged }
     }
 
-    private func continueMain(thread: String, turn: String, validate: () throws -> Void,
+    private func continueMain(thread: String, turn: String, retryJoin: Bool = false, validate: () throws -> Void,
                               ready: () async throws -> Bool) async throws {
-        try validate()
-        let joined = try await request("thread/resume", ["threadId": thread, "excludeTurns": true])
-        guard (joined["thread"] as? JSON)?["id"] as? String == thread else { throw CodexIssue.mainChanged }
-        try await checkQueue(thread)
-        guard try await ready() else { throw CodexIssue.mainChanged }
+        func join() async throws {
+            try validate()
+            let joined = try await request("thread/resume", ["threadId": thread, "excludeTurns": true])
+            guard (joined["thread"] as? JSON)?["id"] as? String == thread else { throw CodexIssue.mainChanged }
+            try await checkQueue(thread)
+            guard try await ready() else { throw CodexIssue.mainChanged }
+        }
+        // The previous server may still be releasing its thread. Only retry
+        // attachment. A lost turn/start reply is never safe to replay.
+        do { try await join() }
+        catch let error as CodexIssue where retryJoin && (error == .rejected || error == .timeout) {
+            try await Task.sleep(for: .milliseconds(250))
+            try await join()
+        }
         try validate()
         let response = try await request("turn/start", [
             "threadId": thread, "clientUserMessageId": UUID().uuidString,
@@ -159,26 +175,43 @@ extension CodexChannel {
         guard !selected.isEmpty, profile.source == nil, try await currentMainMember([profile]) != nil else {
             throw CodexIssue.mainIdentity
         }
-        var attempted = false
-        do {
-            for item in selected {
-                guard item.requiresHandoff, try await currentMainMember([profile]) != nil else { throw CodexIssue.mainChanged }
-                attempted = true
-                try await continueMain(thread: item.target.thread, turn: item.turn, validate: validate) {
+        guard selected.allSatisfy(\.requiresHandoff),
+              Set(selected.map { $0.target.thread }).count == selected.count else { throw CodexIssue.mainChanged }
+        var incomplete = false
+        for item in selected {
+            try validate()
+            guard try await currentMainMember([profile]) != nil else { throw CodexIssue.mainIdentity }
+            do {
+                try await continueMain(thread: item.target.thread, turn: item.turn, retryJoin: true, validate: validate) {
                     guard try await self.currentMainMember([profile]) != nil else { return false }
                     return try await self.terminal(item)
                 }
+            } catch let issue as CodexIssue where [.mainChanged, .rejected, .timeout].contains(issue) {
+                // The destination already owns every one-shot claim. A busy
+                // queue on one thread must not strand all subsequent threads.
+                try validate()
+                incomplete = true
+            } catch {
+                throw CodexIssue.mainInterrupted
             }
-        } catch {
-            if attempted { throw CodexIssue.mainInterrupted }
-            throw error
         }
+        if incomplete { throw CodexIssue.mainInterrupted }
     }
 
 
 }
 
 extension Accounts {
+    package func loadedMainIDs(_ source: Profile, endpoint: Endpoint) async throws -> Set<String> {
+        try await localChannel(history: true, switching: false, proxy: true) { channel in
+            guard Desktop.mainEndpoint() == endpoint, try await channel.currentMainMember([source]) != nil,
+                  let ids = try await channel.list("thread/loaded/list") as? [String],
+                  try await channel.currentMainMember([source]) != nil, Desktop.mainEndpoint() == endpoint
+            else { throw CodexIssue.mainChanged }
+            return Set(ids)
+        }
+    }
+
     package func verifyMainAccount(_ profile: Profile) async throws {
         guard Desktop.mainEndpoint() != nil else { throw CodexIssue.mainControl }
         try await localChannel(history: false, switching: false, proxy: true) { channel in
@@ -186,9 +219,11 @@ extension Accounts {
         }
     }
 
-    package func runningMainTurns() async throws -> [MainTurn] {
+    package func runningMainTurns(guardDiscovery: Bool = false) async throws -> [MainTurn] {
         guard Desktop.mainEndpoint() != nil else { throw CodexIssue.mainControl }
-        return try await localChannel(history: true, switching: false, proxy: true) { try await $0.activeMainTurns() }
+        return try await localChannel(history: true, switching: false, proxy: true) {
+            try await $0.activeMainTurns(guardDiscovery: guardDiscovery)
+        }
     }
 
     package func interruptMain(_ selected: [MainTurn], validate: @escaping () throws -> Void) async throws {
@@ -242,6 +277,11 @@ extension CodexChannel {
         try await checkQueue(id)
         let turn = try await lastMainTurn(id)
         guard turn["id"] as? String == event.turn else { throw CodexIssue.mainChanged }
+        if event.activity == .priorAuthorizationFailure {
+            guard event.target.environment == .daily, event.input == .clear,
+                  let end = ThreadDecoder.authorizationFailureEnd(turn) else { return false }
+            return ThreadDecoder.idleWithoutFlags(status) && end == event.completedAt && end <= event.time
+        }
         if event.activity == .running {
             if stopped { return ThreadDecoder.activity(status, turn: turn) == .stopped }
             return status["type"] as? String == "active" && (status["activeFlags"] as? [String])?.isEmpty == true
@@ -273,7 +313,8 @@ extension CodexChannel {
 
     /// Check the complete loaded set before any write, and wait for the exact
     /// interrupted turns before permitting a restart or a destination start.
-    func stopForRotation(_ events: [Observation], source: Profile, beforeInterrupt: () -> Void = {}, validate: () throws -> Void) async throws {
+    func stopForRotation(_ events: [Observation], source: Profile, beforeInterrupt: () -> Void = {},
+                         acknowledged: (Observation) throws -> Void = { _ in }, validate: () throws -> Void) async throws {
         try await checkRotationInventory(events, source: source)
         // A lone running turn is checked immediately before interrupt below.
         for event in events where events.count > 1 || event.activity != .running {
@@ -285,6 +326,7 @@ extension CodexChannel {
             try validate()
             beforeInterrupt()
             _ = try await request("turn/interrupt", ["threadId": event.target.thread, "turnId": event.turn])
+            try acknowledged(event)
         }
         for event in events where event.activity == .running {
             for _ in 0..<60 {
@@ -300,16 +342,18 @@ extension CodexChannel {
 
 extension Accounts {
     package func stopForRotation(_ events: [Observation], source: Profile, endpoint: Endpoint?,
-                                 beforeInterrupt: @escaping () -> Void, validate: @escaping () throws -> Void) async throws {
+                                 beforeInterrupt: @escaping () -> Void, acknowledged: @escaping (Observation) throws -> Void,
+                                 validate: @escaping () throws -> Void) async throws {
         if let endpoint {
             try await use(source.id) { channel in
                 guard channel.endpoint == endpoint else { throw CodexIssue.ownership }
-                try await channel.stopForRotation(events, source: source, beforeInterrupt: beforeInterrupt, validate: validate)
+                try await channel.stopForRotation(events, source: source, beforeInterrupt: beforeInterrupt,
+                                                  acknowledged: acknowledged, validate: validate)
             }
         } else {
             guard let main = Desktop.mainEndpoint() else { throw CodexIssue.mainControl }
             try await localChannel(history: true, switching: true, proxy: true) { channel in
-                try await channel.stopForRotation(events, source: source, beforeInterrupt: beforeInterrupt) {
+                try await channel.stopForRotation(events, source: source, beforeInterrupt: beforeInterrupt, acknowledged: acknowledged) {
                     guard Desktop.mainEndpoint() == main else { throw CodexIssue.mainControl }
                     try validate()
                 }

@@ -1,75 +1,63 @@
 import AppKit
-import AuthenticationServices
 import SwiftUI
+import LongRunCodex
 
 /// The official server owns the loopback callback. LongRun observes only its
 /// completion receipt and never sees a browser cookie or authorization code.
-@MainActor final class LoginPresenter: NSObject, ObservableObject, ASWebAuthenticationPresentationContextProviding {
-    private var browser: ASWebAuthenticationSession?
-    private var generation = UUID()
+@MainActor final class LoginPresenter: ObservableObject {
+    private var filling: Task<Void, Never>?
+    @Published private(set) var fillHint: String?
+    private var browser: PrivateLogin?
+    private var pendingLogin: WebLogin?
     private var url: URL?
     private var paste: (NSPasteboard, Int)?
-    weak var host: NSWindow?
+    @Published private(set) var accountName: String?
     @Published private(set) var copied = false
     @Published private(set) var ready = false
     @Published private(set) var needsBrowser = false
     @Published private(set) var externalBrowser = false
 
-    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        host ?? NSApp.keyWindow ?? ASPresentationAnchor()
-    }
-
-    func present(_ url: URL, copyOnly: Bool, board: NSPasteboard = .general) -> Bool {
+    func present(_ url: URL, copyOnly: Bool, accountName: String? = nil, login: WebLogin? = nil, board: NSPasteboard = .general) -> Bool {
         finish()
+        self.accountName = accountName
         self.url = url
         ready = true
-        if copyOnly { copyLink(to: board) } else { openPrivateWindow() }
-        // Keep the official flow alive for manual link use if the system
-        // browser declines to present a private authentication window.
+        if copyOnly { copyLink(to: board) }
+        else {
+            pendingLogin = login
+            openPrivateWindow()
+        }
+        // Keep the official callback alive for manual use of the link.
         return true
     }
 
     func openPrivateWindow() {
         guard let url, browser == nil else { return }
-
-        // Codex's OAuth URL uses a loopback redirect owned by its app-server.
-        // ASWebAuthenticationSession can consume that redirect before it reaches
-        // the listener on 127.0.0.1:1455. Use the user's browser for this flow so
-        // the official callback is delivered to Codex unchanged.
-        if hasLoopbackCallback(url) {
-            externalBrowser = NSWorkspace.shared.open(url)
-            needsBrowser = !externalBrowser
+        guard let window = PrivateLogin(), window.open(url) else {
+            needsBrowser = true
+            fillHint = "无法打开无痕窗口。请检查浏览器自动化权限，或将授权链接粘贴到无痕窗口。"
             return
         }
-
-        let current = UUID()
-        generation = current
-        let session = ASWebAuthenticationSession(url: url, callbackURLScheme: nil) { [weak self] _, _ in
-            Task { @MainActor in
-                guard let self, self.generation == current else { return }
-                self.browser = nil
-                self.needsBrowser = true
-                self.externalBrowser = false
-            }
+        browser = window
+        needsBrowser = false
+        externalBrowser = true
+        fillHint = nil
+        guard let login = pendingLogin else { return }
+        pendingLogin = nil
+        fillHint = "正在尝试自动登录，请在网页上完成额外验证或授权确认。"
+        filling = Task { [weak self] in
+            await window.fill(login, for: url)
+            guard !Task.isCancelled else { return }
+            self?.fillHint = "如需继续，请在 \(window.name) 的无痕窗口中完成登录。"
         }
-        session.presentationContextProvider = self
-        session.prefersEphemeralWebBrowserSession = true
-        browser = session
-        needsBrowser = !session.start()
-        if needsBrowser { browser = nil }
-    }
-
-    private func hasLoopbackCallback(_ url: URL) -> Bool {
-        guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
-              let raw = items.first(where: { $0.name == "redirect_uri" })?.value,
-              let callback = URL(string: raw), callback.scheme == "http",
-              callback.host == "127.0.0.1" || callback.host == "localhost"
-        else { return false }
-        return callback.port == nil || callback.port == 1455
     }
 
     func copyLink(to board: NSPasteboard = .general) {
         guard let url else { return }
+        pendingLogin = nil
+        filling?.cancel()
+        filling = nil
+        fillHint = nil
         let item = NSPasteboardItem()
         item.setString(url.absoluteString, forType: .string)
         item.setData(Data(), forType: .init("org.nspasteboard.ConcealedType"))
@@ -80,10 +68,14 @@ import SwiftUI
     }
 
     func finish() {
-        generation = UUID()
-        browser?.cancel()
+        pendingLogin = nil
+        filling?.cancel()
+        filling = nil
+        fillHint = nil
+        browser?.finish()
         browser = nil
         url = nil
+        accountName = nil
         if let (board, change) = paste, board.changeCount == change { board.clearContents() }
         paste = nil
         copied = false
@@ -102,12 +94,17 @@ struct LoginProgress: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
                 ProgressView().controlSize(.small)
-                Text(presenter.needsBrowser ? "请用授权链接继续" : presenter.externalBrowser ? "已打开浏览器，等待授权" : "等待网页授权")
+                Text(presenter.needsBrowser ? "请用授权链接继续" : presenter.externalBrowser ? "已打开无痕窗口，等待授权" : "等待网页授权")
                     .font(.heading(16))
                 Spacer()
                 Pill("取消", action: cancel)
             }
             if presenter.ready {
+                if let account = presenter.accountName {
+                    Text("请为「\(account)」授权").font(.label(13)).lineLimit(2)
+                }
+                Text(presenter.fillHint ?? (presenter.copied ? "请在无痕窗口中打开授权链接。" : "授权后 LongRun 会自动核对账号。"))
+                    .font(.label(12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     if presenter.needsBrowser {
                         Pill("重新打开") { presenter.openPrivateWindow() }

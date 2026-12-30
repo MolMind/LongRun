@@ -10,7 +10,7 @@ private let authLogger = Logger(subsystem: "com.molmind.LongRun", category: "cod
 @MainActor package class CodexChannel {
     private let mainMonitor: Bool
     private let history: Bool
-    private let readOnly: Bool
+    let readOnly: Bool
     private let relay: Relay?
     private let stream: Stdio?
     private let session: URLSession
@@ -340,10 +340,25 @@ private let authLogger = Logger(subsystem: "com.molmind.LongRun", category: "cod
                 } catch is CancellationError {} catch { self?.finish(id, with: .failure(CodexIssue.disconnected)) }
             }
         }
-        guard let message = try JSONSerialization.jsonObject(with: data) as? JSON,
-            let result = message["result"] as? JSON
-        else { throw CodexIssue.rejected }
-        return result
+        guard let message = try JSONSerialization.jsonObject(with: data) as? JSON else { throw CodexIssue.rejected }
+        if let result = message["result"] as? JSON { return result }
+        if (method == "account/read" || method == "account/rateLimits/read"),
+           let error = message["error"] as? JSON, Self.authenticationFailed(error) {
+            throw CodexIssue.login
+        }
+        throw CodexIssue.rejected
+    }
+
+    // Never use generic RPC failures, network errors or quota exhaustion to launch a browser.
+    static func authenticationFailed(_ error: JSON) -> Bool {
+        let data = error["data"] as? JSON
+        if error["code"] as? Int == 401 || data?["statusCode"] as? Int == 401 ||
+            data?["httpStatusCode"] as? Int == 401 || data?["codexErrorInfo"] as? String == "unauthorized" {
+            return true
+        }
+        let message = (error["message"] as? String ?? "").lowercased()
+        return ["401 unauthorized", "token_expired", "refresh_token_expired", "refresh_token_reused",
+                "refresh_token_invalidated", "invalid_grant"].contains { message.contains($0) }
     }
 
     private func finish(_ id: Int, with result: Result<Data, Error>) {

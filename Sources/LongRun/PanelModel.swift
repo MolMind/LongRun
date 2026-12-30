@@ -12,12 +12,21 @@ enum Page: Hashable, CaseIterable {
 enum SummaryMode: String { case pools, accounts }
 
 enum Route: Hashable {
+    case events(EventScope, Int)
     case quota(UUID), resetQuota(UUID), home, choose, scope, addMember(UUID)
     case remove(UUID), poolName(UUID?), deletePool(UUID), resetKey(UUID)
     case poolEnvironment(UUID)
-    case pairing, pairedPhones
+    case pairing, pairedPhones, webCredentials(UUID?)
     case loginChanged(UUID), cockpit([ProfileChoice]), importKey(json: Bool)
     case startAPI(UUID), credentials, stopGuard(String), task(String), createForAccount(UUID)
+
+    var dialogWidth: CGFloat {
+        switch self {
+        case .events: 680
+        case .scope, .choose: 550
+        default: 434
+        }
+    }
 }
 
 struct Conversation: Identifiable, Equatable {
@@ -54,7 +63,12 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
     let dragSession = UUID()
     let motion = AccountMotion()
     var services: [UUID: LocalAPI] = [:]
-    @Published var operationMenu: OperationTarget? { didSet { operationSelection = nil } }
+    @Published var operationMenu: OperationTarget? {
+        didSet {
+            operationSelection = nil
+            if operationMenu == .more { refreshSettings() }
+        }
+    }
     @Published var operationSelection: OperationTip?
     @Published var spotlight: UUID?
     @Published var page: Page = .tasks { didSet { if page != .pools { spotlight = nil } } }
@@ -82,14 +96,21 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
     var recognizedMain: (pid: pid_t, start: Date, id: UUID?, checked: Date)?
     var preparingSpare = Set<UUID>()
     var nextPreparation = [UUID: Date]()
+    var preparedSpares = [UUID: PreparedSpare]()
     var remoteOperations = Set<UUID>()
     @Published var codexChoiceRevision = UUID()
     @Published var activeAPIs = Set<UUID>()
     var openClient: (() -> Void)?
     let bookURL: URL?
     let appLease: FileLease?
+    @Published var eventListing = EventListing()
     @Published var routes: [Route] = [] {
         didSet {
+            if case .events(let scope, let range) = routes.last {
+                eventListing = EventListing(days: statisticsDays(range), scope: scope)
+            } else if case .events = oldValue.last {
+                eventListing = EventListing()
+            }
             if oldValue.contains(.pairing), !routes.contains(.pairing) {
                 pairingImage = nil
                 pairingInvitation = nil
@@ -122,6 +143,10 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
     @Published var pairingImage: NSImage?
     @Published var pairedPhones: [PairedPhone] = []
     @Published var pairingError: String?
+    var expiredLogins = Set<UUID>()
+    /// Reauthorization requested by a guarded account failure. It does not
+    /// change the user's normal “open on expiry” preference.
+    var backgroundLogin = Set<UUID>()
     @Published var refreshingQuotaIDs = Set<UUID>()
     @Published var syncingAccounts = false
     @Published var modelUnavailableIDs = Set<UUID>()
@@ -145,7 +170,12 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
     }
     var scenario: DemoScenario?
     var copiedKey: (pool: UUID, board: NSPasteboard, change: Int)?
-    var requestNotifications: (() -> Void)?
+    var checkForUpdates: (() -> Void)?
+    var systemSettings: (any SettingsAccess)?
+    @Published var launchAtLogin = false
+    @Published var notificationsEnabled = false
+    @Published var changingSettings = Set<OperationTip>()
+    var notificationRead: Task<Void, Never>?
     var online = true
     var connectionEpoch = UUID()
     var pendingWake = false
@@ -172,6 +202,12 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
     }
 
     var rotationChecks = [UUID: Date]()
+    func resetRotation(_ pool: UUID) {
+        rotationChecks[pool] = nil
+        rotationNotes[pool] = nil
+        preparedSpares[pool] = nil
+        nextPreparation[pool] = nil
+    }
     var notify: ((Notice, Target) -> Void)?
     var pairingService: MacPairingService?
     var pairingUpdates: Task<Void, Never>?
@@ -503,6 +539,7 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
                 $0.owner == account.owner && $0.account == account.account }),
                 !openingIsolatedIDs.contains(account.id), !isOpen(account) else { throw PoolIssue.outdated }
             let outcome: Accounts.Removal = demo ? .normal : try await accounts.removeFromCatalog(account)
+            if !demo { try WebLoginStore.delete(account) }
             try commit { $0.accounts.removeAll { $0.id == account.id } }
             guardCandidates.removeAll { $0.target.environment == .isolated(account.id) }
             pendingMoves.removeAll { $0.accountID == account.id }
@@ -686,6 +723,48 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
         }
         let epoch = connectionEpoch
         perform("正在恢复主窗口会话") { [self] in
+            while updating { try await Task.sleep(for: .milliseconds(60)) }
+            guard online, epoch == connectionEpoch, mainGuard == binding else { throw PoolIssue.outdated }
+            if profile.guardLoginExpired,
+               await failoverCredentialLoss(profile, pool: binding.poolID, epoch: epoch, manualRecovery: true) {
+                return
+            }
+            if !binding.isMonitor, let endpoint = Desktop.mainEndpoint() {
+                let actual: Profile?
+                do {
+                    actual = try await accounts.recoveredMainMember(guardMembers(in: binding.poolID),
+                                                                    replacing: accountID, endpoint: endpoint)
+                } catch {
+                    if let issue = error as? CodexIssue, issue == .login,
+                       await failoverCredentialLoss(profile, pool: binding.poolID, epoch: epoch, manualRecovery: true) {
+                        return
+                    }
+                    throw error
+                }
+                guard let actual else { return }
+                let rows: [LiveThread]
+                do {
+                    rows = try await accounts.observeMain(actual, guardGranted: binding.granted)
+                } catch {
+                    if let issue = error as? CodexIssue, issue == .login,
+                       await failoverCredentialLoss(actual, pool: binding.poolID, epoch: epoch, manualRecovery: true) {
+                        return
+                    }
+                    throw error
+                }
+                guard online, epoch == connectionEpoch, mainGuard == binding, Desktop.mainEndpoint() == endpoint,
+                      !remoteOperations.contains(binding.poolID), !activeAPIs.contains(binding.poolID),
+                      guardMembers(in: binding.poolID).contains(where: {
+                          $0.id == actual.id && $0.owner == actual.owner && $0.account == actual.account
+                      }) else { throw PoolIssue.outdated }
+                try recordMainSwitch(binding, to: actual)
+                guard let current = mainGuard else { throw PoolIssue.outdated }
+                try reconcile(rows, account: actual, instance: nil, main: current)
+                try await refreshUnloadedMain(current, profile: actual, endpoint: endpoint)
+                pendingWake = true
+                flash("已重新连接 " + actual.displayName + " 的主窗口守护")
+                return
+            }
             if !binding.isMonitor, try await recoverLowQuota(binding, source: profile, epoch: epoch) { return }
             guard online, epoch == connectionEpoch else { throw CodexIssue.disconnected }
             var draft: MainDraft?
@@ -703,7 +782,7 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
                     })
             }
             guard let renderer = Desktop.mainEndpoint() else { throw CodexIssue.mainControl }
-            let threads = try await accounts.observeMain(profile, usage: journal.state.usageCursors)
+            let threads = try await accounts.observeMain(profile, usage: journal.state.usageCursors, guardGranted: binding.granted)
             guard online, epoch == connectionEpoch, mainGuard == binding, Desktop.mainEndpoint() == renderer else {
                 throw CodexIssue.ownership
             }
@@ -713,11 +792,22 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
             }
             guard let current = mainGuard else { throw PoolIssue.outdated }
             try reconcile(threads, account: profile, instance: nil, main: current)
-            rotationNotes[binding.poolID] = nil
+            try await refreshUnloadedMain(current, profile: profile, endpoint: renderer)
+            resetRotation(binding.poolID)
             pendingWake = true
             flash("已恢复主窗口守护")
             await returnToDraft(draft, destination: renderer)
         }
+    }
+
+    func refreshUnloadedMain(_ binding: CodexGuard, profile: Profile, endpoint: Endpoint) async throws {
+        guard journal.state.records.values.contains(where: {
+            $0.poolID == binding.poolID && $0.status == .disconnected
+        }) else { return }
+        let epoch = connectionEpoch
+        let loaded = try await accounts.loadedMainIDs(profile, endpoint: endpoint)
+        guard online, epoch == connectionEpoch, Desktop.mainEndpoint() == endpoint else { throw PoolIssue.outdated }
+        try journal.update { try $0.confirmUnloaded(in: binding, loaded: loaded) }
     }
 
     func selectCodex(_ choice: CodexEnvironmentChoice) {
@@ -800,8 +890,7 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
                 host: endpoint.instance.uuidString,
                 account: account.account, accountID: account.id, at: time ?? grantTime)
         }
-        rotationNotes[pool] = nil
-        rotationChecks[pool] = nil
+        resetRotation(pool)
         selectedPoolID = nil
         selectedCodexID = nil
         selectedMainCodex = false
@@ -971,7 +1060,7 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
             return existing
         }
         do {
-            return try await openIsolatedWindow(choice, poolID: pool, background: !allowExisting, managed: true)
+            return try await openIsolatedWindow(candidate, background: !allowExisting, managed: true)
         } catch let issue as CodexIssue where [.login, .identity, .model, .quota].contains(issue) {
             // The host checks again before creating a window. Only a definitive
             // pre-launch rejection allows trying the next account.
@@ -995,6 +1084,7 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
         if demo {
             do {
                 try journal.update { $0.revokeCodex(poolID) }
+                resetRotation(poolID)
                 if let accountID { openAccountIDs.remove(accountID) }
                 if foregroundAccount == accountID { foregroundAccount = nil }
                 conversations.removeAll { journal.state.records[$0.id] == nil }
@@ -1005,8 +1095,7 @@ struct CodexEnvironmentChoice: Identifiable, Equatable {
         }
         perform("正在停止守护 Codex") { [self] in
             try journal.update { $0.revokeCodex(poolID) }
-            rotationNotes[poolID] = nil
-            rotationChecks[poolID] = nil
+            resetRotation(poolID)
             conversations.removeAll { journal.state.records[$0.id] == nil }
             if window == accountID {
                 window = nil

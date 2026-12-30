@@ -8,7 +8,7 @@ enum OperationTarget: Hashable {
         switch self {
         case .pool: "管理资源池"
         case .account: "管理账号"
-        case .more: "更多选项"
+        case .more: "设置"
         case .scenarios: "切换演示场景"
         case .tasks: "筛选守护任务"
         case .accounts: "筛选池内账号"
@@ -19,7 +19,7 @@ enum OperationTarget: Hashable {
 extension PanelModel {
     func operations(for target: OperationTarget) -> [OperationTip] {
         switch target {
-        case .more: return demo ? [.quit] : [.notify, .quit]
+        case .more: return [.checkUpdates, .launchAtLogin, .notify, .quit]
         case .scenarios: return demo ? DemoScenario.allCases.map(OperationTip.scene) : []
         case .tasks: return TaskFilter.allCases.map(OperationTip.tasks)
         case .accounts: return AccountFilter.allCases.map(OperationTip.accounts)
@@ -28,15 +28,18 @@ extension PanelModel {
         case .account(let id):
             guard let profile = book.accounts.first(where: { $0.id == id }) else { return [] }
             if profile.source == .linkedCodex { return [.webLogin, .removeAccount] }
-            if profile.source == nil && !profile.needsLogin && canSelectMain(profile) {
-                return [.switchMain, .removeAccount]
-            }
-            return (profile.needsLogin && profile.source == nil ? [.signIn] : []) + [.removeAccount]
+            guard profile.source == nil else { return [.removeAccount] }
+            let primary: [OperationTip] = profile.needsLogin ? [.signIn] : canSelectMain(profile) ? [.switchMain] : []
+            return primary + [.autoLogin, .webCredentials, .removeAccount]
         }
     }
 
     func checked(_ action: OperationTip) -> Bool {
         switch action {
+        case .autoLogin:
+            book.accounts.contains { operationMenu == .account($0.id) && $0.openLoginOnExpiry == true }
+        case .launchAtLogin: launchAtLogin
+        case .notify: notificationsEnabled
         case .scene(let choice): scenario == choice
         case .tasks(let choice): taskFilter == choice
         case .accounts(let choice): accountFilter == choice
@@ -58,10 +61,14 @@ extension PanelModel {
     func runOperation(_ operation: OperationTip, on target: OperationTarget) {
         guard operationMenu == target, current == .home, busy == nil, operations(for: target).contains(operation)
         else { return }
+        if operation.isSwitch {
+            setSetting(operation, enabled: !checked(operation))
+            return
+        }
         operationMenu = nil
         switch target {
         case .more:
-            if operation == .notify { requestNotifications?() }
+            if operation == .checkUpdates { checkForUpdates?() }
             if operation == .quit { NSApp.terminate(nil) }
         case .scenarios:
             if case .scene(let scene) = operation { load(scene) }
@@ -76,6 +83,17 @@ extension PanelModel {
             guard let profile = book.accounts.first(where: { $0.id == id }) else { return }
             switch operation {
             case .signIn, .webLogin: signIn(existing: profile)
+            case .webCredentials: push(.webCredentials(id))
+            case .autoLogin:
+                do {
+                    let enabled = profile.openLoginOnExpiry != true
+                    try commit { book in
+                        guard let index = book.accounts.firstIndex(of: profile) else { throw PoolIssue.outdated }
+                        book.accounts[index].openLoginOnExpiry = enabled
+                    }
+                    if !enabled { expiredLogins.remove(id) }
+                    flash(enabled ? "续期失败时将自动打开官方授权页" : "已关闭自动打开授权页")
+                } catch { failure(error) }
             case .switchMain: switchMainManually(profile)
             case .removeAccount: push(.remove(id))
             default: break
@@ -143,7 +161,7 @@ private struct Operations: View {
             } else {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(actions, id: \.self) { row($0) }
-                }.frame(width: 142)
+                }.frame(width: target == .more ? 184 : 142)
             }
         }
         .padding(6)
@@ -156,23 +174,37 @@ private struct Operations: View {
         let active = model.operationSelection == action
         let danger = action == .deletePool || action == .removeAccount
         let checked = model.checked(action)
-        return Button {
-            model.runOperation(action, on: target)
-        } label: {
-            HStack(spacing: 9) {
-                Image(systemName: action.symbol).font(.system(size: 13, weight: .medium)).frame(width: 17)
-                    .opacity(action.symbol == "checkmark" && !checked ? 0 : 1)
-                Text(action.title).font(.label(13)).lineLimit(1).minimumScaleFactor(0.9)
-                Spacer(minLength: 0)
-            }.foregroundStyle(danger ? Color.danger : Color.ink)
-                .padding(.horizontal, 10).frame(height: 34)
-                .background(
-                    active ? (danger ? Color.danger.opacity(0.09) : Color.subtle) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 10)
-                )
-                .contentShape(Rectangle())
+        let label = HStack(spacing: 9) {
+            Image(systemName: action.symbol).font(.system(size: 13, weight: .medium)).frame(width: 17)
+                .opacity(action.symbol == "checkmark" && !checked ? 0 : 1)
+            Text(action.title).font(.label(13)).lineLimit(1).minimumScaleFactor(0.9)
+            Spacer(minLength: 0)
+        }.foregroundStyle(danger ? Color.danger : Color.ink)
+        return Group {
+            if action.isSwitch {
+                Toggle(isOn: Binding(
+                    get: { model.checked(action) },
+                    set: { model.setSetting(action, enabled: $0) }
+                )) { label }
+                .toggleStyle(.switch).controlSize(.small)
+                .disabled(model.changingSettings.contains(action))
+                .accessibilityLabel(action.title)
+                .padding(.horizontal, 10)
+            } else {
+                Button {
+                    model.runOperation(action, on: target)
+                } label: {
+                    label.padding(.horizontal, 10).frame(height: 34).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(checked ? .isSelected : [])
+            }
         }
-        .buttonStyle(.plain)
+        .frame(height: 34)
+        .background(
+            active ? (danger ? Color.danger.opacity(0.09) : Color.subtle) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 10)
+        )
         .onHover { inside in
             if inside {
                 model.operationSelection = action
@@ -180,7 +212,7 @@ private struct Operations: View {
                 model.operationSelection = nil
             }
         }
-        .accessibilityHint(action.text).accessibilityAddTraits(checked ? .isSelected : [])
+        .accessibilityHint(action.text)
     }
 }
 

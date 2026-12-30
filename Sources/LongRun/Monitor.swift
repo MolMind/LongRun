@@ -3,6 +3,25 @@ import LongRunCore
 import LongRunCodex
 import AppKit
 
+// Valid only for the same grant, connection and member. The switch still
+// checks login ownership, credentials and the configured model before launch.
+struct PreparedSpare {
+    let binding: CodexGuard
+    let epoch: UUID
+    let member: Profile
+    let main: MainRotationPreparation?
+
+    func candidate(for current: CodexGuard, epoch: UUID, members: [Profile], at now: Date) -> Profile? {
+        guard binding == current, self.epoch == epoch, !binding.isMonitor,
+              let checked = member.history.last?.checked, (0...120).contains(now.timeIntervalSince(checked)),
+              let next = members.first(where: { $0.id == member.id && $0.account == member.account && $0.owner == member.owner }),
+              next.source == nil, next.poolID == current.poolID, next.account != current.account,
+              let quota = next.current(at: now), quota.checked >= checked, !quota.lowForGuard,
+              quota.usable(at: now, for: next.account) else { return nil }
+        return next
+    }
+}
+
 extension PanelModel {
     private func refreshIndex(for profile: Profile, epoch: UUID) throws -> Int {
         try Task.checkCancellation()
@@ -52,7 +71,9 @@ extension PanelModel {
             book.accounts[index].history.append(reading)
             book.accounts[index].needsLogin = false
             book.accounts[index].readFailed = false
+            book.accounts[index].guardLoginExpiredAt = nil
         }
+        expiredLogins.remove(profile.id)
         modelUnavailableIDs.remove(profile.id)
         quotaSchedule.clear(profile.id)
         if let pool = book.accounts[index].poolID, journal.state.guards[pool]?.accountID == profile.id,
@@ -70,8 +91,21 @@ extension PanelModel {
         try commit { book in
             book.accounts[index].readFailed = true
             if badIdentity { book.accounts[index].needsLogin = true }
+            if issue == .login && journal.state.guards.values.contains(where: {
+                !$0.isMonitor && $0.accountID == profile.id
+            }) {
+                book.accounts[index].guardLoginExpiredAt = time
+            }
         }
         if badIdentity {
+            let saved = book.accounts[index]
+            if issue == .login, saved.source == nil, !profile.needsLogin,
+               (saved.openLoginOnExpiry == true || (try? WebLoginStore.read(saved)) != nil) {
+                expiredLogins.insert(profile.id)
+                if saved.openLoginOnExpiry != true { backgroundLogin.insert(profile.id) }
+            } else {
+                expiredLogins.remove(profile.id)
+            }
             modelUnavailableIDs.remove(profile.id)
             quotaSchedule.clear(profile.id)
             try pause(profile.id, changed: true)
@@ -95,7 +129,7 @@ extension PanelModel {
         let epoch = connectionEpoch
         syncingAccounts = true
         Task { [self] in
-            defer { syncingAccounts = false; didChange?() }
+            defer { syncingAccounts = false; recoverExpiredLogin(); didChange?() }
             if demo {
                 await refreshDemoQuotas(ids, epoch: epoch)
                 return
@@ -195,7 +229,12 @@ extension PanelModel {
         let urgent = pendingWake
         pendingWake = false
         updating = true
-        defer { updating = false; updateForeground(); didChange?() }
+        defer {
+            updating = false
+            updateForeground()
+            recoverExpiredLogin()
+            didChange?()
+        }
         now = Date()
         if journal.state.needsWindowHistoryImport, !book.accounts.isEmpty {
             let profiles = journal.state.canImportWindowHistory ? book.accounts : []
@@ -204,8 +243,6 @@ extension PanelModel {
             guard !Task.isCancelled, epoch == connectionEpoch else { return }
             do { try journal.update { $0.importWindowHistory(samples) } } catch { failure(error) }
         }
-        await discoverMain(force: urgent)
-        guard online, epoch == connectionEpoch, busy == nil else { return }
         if let id = window, Desktop.running(id) == nil {
             do { try pause(id, changed: false) } catch { failure(error) }
             window = nil
@@ -235,6 +272,11 @@ extension PanelModel {
                     return true
                 }
             } catch {
+                if let issue = error as? CodexIssue, issue == .login,
+                   bound.contains(account.id), let pool = account.poolID,
+                   await failoverCredentialLoss(account, pool: pool, epoch: epoch) {
+                    return true
+                }
                 do { try pause(account.id, changed: (error as? CodexIssue) == .identity) } catch { failure(error) }
                 if bound.contains(account.id), let pool = account.poolID, account.current(at: Date())?.lowForGuard == true {
                     rotationNotes[pool] = "额度 ≤ 2%，暂时无法核实独立窗口的实时会话。"
@@ -256,7 +298,7 @@ extension PanelModel {
             guard let latest = book.accounts.first(where: { $0.id == profile.id }), let reading = latest.current(at: now)
             else { continue }
             if !reading.lowForGuard {
-                if let value = reading.limiting?.remaining, value <= 10 { await prepareSpare(for: latest, epoch: epoch) }
+                if let value = reading.limiting?.remaining, value <= 10 { prepareSpare(for: latest, epoch: epoch) }
                 continue
             }
             checked.insert(latest.id)
@@ -267,11 +309,22 @@ extension PanelModel {
         }
         now = Date()
         guard busy == nil, online, epoch == connectionEpoch else { return }
+        // With a running guard near the threshold, preserve the one-second
+        // quota cadence instead of opening additional catalog readers.
+        let nearLimit = journal.state.guards.values.contains { binding in
+            guard !binding.isMonitor,
+                  let member = book.accounts.first(where: { $0.id == binding.accountID }),
+                  let value = member.current(at: now)?.limiting?.remaining, value > 0, value <= 5 else { return false }
+            return journal.state.records.values.contains { $0.poolID == binding.poolID && $0.status == .running }
+        }
+        if !nearLimit { await discoverMain(force: urgent) }
+        guard busy == nil, online, epoch == connectionEpoch else { return }
         if mainGuard?.accountID.map(checked.contains) != true { await observeLocal(epoch: epoch) }
         guard online, epoch == connectionEpoch else { return }
         for account in observationOrder where !checked.contains(account.id) {
             if await checkWindow(account) { return }
         }
+        if nearLimit { return }
         // A slow observation can outlast the one-second guard interval. Allow
         // one due background read per pass even when that deadline has passed.
         let time = Date()
@@ -281,17 +334,34 @@ extension PanelModel {
         }
     }
 
-    // Preparation is read-only. Eligibility is checked again immediately
-    // before rotation, even when the preliminary probe succeeded.
-    private func prepareSpare(for source: Profile, epoch: UUID) async {
+    // Never hold the quota polling loop open on a standby server.
+    private func prepareSpare(for source: Profile, epoch: UUID) {
         guard let pool = source.poolID, let binding = journal.state.guards[pool], !binding.isMonitor,
               binding.accountID == source.id, !remoteOperations.contains(pool), !syncingAccounts,
               (nextPreparation[pool] ?? .distantPast) <= Date(), preparingSpare.insert(pool).inserted else { return }
-        defer { preparingSpare.remove(pool) }
-        nextPreparation[pool] = Date().addingTimeInterval(120)
-        let spare = try? await verifiedGuardCandidates(in: pool, replacing: source.id).first
-        guard online, connectionEpoch == epoch, journal.state.guards[pool] == binding, busy == nil else { return }
-        if spare == nil { rotationNotes[pool] = "额度 ≤ 10%，同池暂无已核实的备用账号。" }
+        nextPreparation[pool] = Date() + 60
+        Task { [self] in
+            defer { preparingSpare.remove(pool) }
+            @MainActor func valid() -> Bool {
+                online && connectionEpoch == epoch && journal.state.guards[pool] == binding && busy == nil &&
+                    rotatingPool == nil && !remoteOperations.contains(pool) && !Task.isCancelled
+            }
+            guard valid() else { return }
+            let spare = try? await verifiedGuardCandidates(in: pool, replacing: source.id).first
+            guard valid() else { return }
+            guard let spare else {
+                nextPreparation[pool] = Date() + 15
+                rotationNotes[pool] = "额度 ≤ 10%，同池暂无已核实的备用账号。"
+                return
+            }
+            var main: MainRotationPreparation?
+            if binding.environment == .daily, let endpoint = Desktop.mainEndpoint() {
+                main = try? await accounts.prepareMainRotation(from: source, to: spare, endpoint: endpoint)
+            }
+            guard valid() else { return }
+            preparedSpares[pool] = PreparedSpare(binding: binding, epoch: epoch, member: spare, main: main)
+            rotationNotes[pool] = nil
+        }
     }
 
     private func observeCodex(_ account: Profile, endpoint: Endpoint, epoch: UUID) async throws -> Bool {
@@ -302,7 +372,8 @@ extension PanelModel {
             record.poolID != nil && record.target.environment == .isolated(accountID)
                 && record.target.host == endpoint.instance.uuidString ? record.target : nil
         })
-        let list = try await accounts.observe(account, receipts: pending, usage: journal.state.usageCursors, tracked: tracked)
+        let urgent = account.current(at: Date())?.lowForGuard == true && journal.state.guards.values.contains { $0.accountID == account.id }
+        let list = try await accounts.observe(account, receipts: pending, usage: urgent ? nil : journal.state.usageCursors, tracked: tracked)
         guard online, epoch == connectionEpoch, Desktop.running(accountID) == endpoint,
             let latest = book.accounts.first(where: { $0.id == accountID }), !latest.needsLogin
         else { return false }
@@ -311,6 +382,58 @@ extension PanelModel {
               endpoint.environmentID == pool.environmentID, journal.state.guards[pool.id]?.host == endpoint.instance.uuidString
         else { return false }
         return await rotateGuard(pool, source: latest, endpoint: endpoint, threads: list)
+    }
+
+    /// A credential rejection on a guarded window must not make recovery wait
+    /// for the broken account. Move the guard to a verified spare first. The
+    /// old account stays in the catalog for the background reauthorization
+    /// path and its records remain disconnected until a fresh identity is
+    /// confirmed.
+    func failoverCredentialLoss(_ source: Profile, pool: UUID, epoch: UUID,
+                                manualRecovery: Bool = false) async -> Bool {
+        guard let binding = journal.state.guards[pool], !binding.isMonitor,
+              binding.accountID == source.id, binding.environment == .daily,
+              let endpoint = Desktop.mainEndpoint(), online, epoch == connectionEpoch,
+              (busy == nil || manualRecovery), rotatingPool == nil else { return false }
+        do {
+            try commit { book in
+                guard let index = book.accounts.firstIndex(where: { $0.id == source.id }) else { throw PoolIssue.outdated }
+                book.accounts[index].readFailed = true
+                book.accounts[index].needsLogin = true
+                book.accounts[index].guardLoginExpiredAt = Date()
+            }
+            // A guarded credential loss is an explicit recovery condition. Queue
+            // one background authorization attempt even when the account's
+            // ordinary expiry preference is disabled. If no saved credential
+            // exists, the official login flow is opened for manual completion.
+            expiredLogins.insert(source.id)
+            backgroundLogin.insert(source.id)
+            let next = try await verifiedGuardCandidates(in: pool, replacing: source.id, manualRecovery: true).first
+            guard let next,
+                  online, epoch == connectionEpoch, journal.state.guards[pool] == binding,
+                  Desktop.mainEndpoint() == endpoint else {
+                rotationNotes[pool] = "原账号登录已失效，暂时没有可用备用账号。后台会继续尝试重新授权。"
+                return false
+            }
+            try await accounts.switchMain(to: next, controlled: true, expected: endpoint, validate: {
+                guard online, epoch == connectionEpoch, journal.state.guards[pool] == binding,
+                      Desktop.mainEndpoint() == endpoint else { throw PoolIssue.outdated }
+            })
+            guard let destination = Desktop.mainEndpoint(),
+                  online, epoch == connectionEpoch, journal.state.guards[pool] == binding else {
+                return false
+            }
+            try recordMainSwitch(binding, to: next)
+            rotationNotes[pool] = "原账号登录已失效，已优先切换至 " + next.displayName + "，后台正在重新授权原账号。"
+            pendingWake = true
+            try await refreshUnloadedMain(binding, profile: next, endpoint: destination)
+            flash("原账号登录已失效，已切换至 " + next.displayName + "，后台正在重新授权", for: 14)
+            return true
+        } catch {
+            guard journal.state.guards[pool] == binding else { return false }
+            rotationNotes[pool] = "登录信息已失效，暂时无法切换备用账号。后台会继续尝试重新授权。"
+            return false
+        }
     }
 
     func reconcile(_ threads: [LiveThread], account: Profile, instance: UUID?, main: CodexGuard? = nil,
@@ -376,7 +499,8 @@ extension PanelModel {
                 guard !thread.usageOnly, var record = state.records[target.id] else {
                     if let launched {
                         state.measureWindow(event, launched: launched, created: thread.created,
-                                            queried: thread.usageQueried, total: thread.totalTokens)
+                                            queried: thread.usage != nil, total: thread.usage?.total,
+                                            source: thread.usage?.source ?? .estimate)
                     }
                     continue
                 }
@@ -395,7 +519,7 @@ extension PanelModel {
                 state.records[target.id] = record
                 state.measure(
                     event, previous: previous, created: thread.created,
-                    queried: thread.usageQueried, total: thread.totalTokens)
+                    queried: thread.usage != nil, total: thread.usage?.total, source: thread.usage?.source ?? .estimate)
                 var note: String?
                 var notice: Notice?
                 switch record.status {
@@ -411,6 +535,8 @@ extension PanelModel {
                 case .approval: notice = .approval
                 case .answer: notice = .answer
                 case .completed: notice = .completed
+                case .ended where event.activity == .priorAuthorizationFailure:
+                    note = "此前回合因登录授权失效而结束，未自动续跑。"
                 case .activeUnverified: note = "无法区分执行与定时等待"
                 default: break
                 }
@@ -465,7 +591,8 @@ extension PanelModel {
                     let prior = record.status
                     record.observe(sample)
                     state.records[target.id] = record
-                    state.measure(sample, previous: prior, created: row.created, queried: row.usageQueried, total: row.totalTokens)
+                    state.measure(sample, previous: prior, created: row.created,
+                                  queried: row.usage != nil, total: row.usage?.total, source: row.usage?.source ?? .estimate)
                 }
             }
             for i in conversations.indices where targets.contains(conversations[i].target) {
