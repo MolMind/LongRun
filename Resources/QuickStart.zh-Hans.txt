@@ -1,4 +1,4 @@
-LongRun 0.2.70 · macOS 安装指南
+LongRun 0.2.71 · macOS 安装指南
 
 将 DMG 内的 LongRun.app 拖到「应用程序」完成安装。
 升级前请先退出旧版 LongRun，新版会沿用本机档案。
